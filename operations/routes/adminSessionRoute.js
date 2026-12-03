@@ -1,0 +1,28 @@
+import express from 'express'
+import {
+  getAdminPlayers,
+  getAdminRevenue,
+  getAdminRoundEvents,
+  getAdminRounds,
+  getAdminSessionById,
+  getAdminSessionStats,
+  listAdminSessions,
+  trackAdminSession,
+} from '../controllers/adminSessionController.js'
+
+const adminSessionRouter = express.Router()
+
+adminSessionRouter.get('/track', trackAdminSession)
+adminSessionRouter.get('/players', getAdminPlayers)
+adminSessionRouter.get('/rounds', getAdminRounds)
+adminSessionRouter.get('/revenue', getAdminRevenue)
+adminSessionRouter.get('/stats', getAdminSessionStats)
+adminSessionRouter.get('/stats/by-operator', getAdminSessionStats)
+adminSessionRouter.get('/stats/by-game', getAdminSessionStats)
+adminSessionRouter.get('/events', getAdminRoundEvents)
+adminSessionRouter.get('/events/by-operator', getAdminRoundEvents)
+adminSessionRouter.get('/events/by-game', getAdminRoundEvents)
+adminSessionRouter.get('/', listAdminSessions)
+adminSessionRouter.get('/:sessionId', getAdminSessionById)
+
+export default adminSessionRouter
