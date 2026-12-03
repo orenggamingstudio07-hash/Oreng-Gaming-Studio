@@ -137,7 +137,7 @@ function DocsNavigation({
       })}
 
       <div className="docs-nav-sections">
-        <p className="docs-nav-kicker">GAMES SERVICES API</p>
+        <p className="docs-nav-kicker">ORENG GAMING STUDIO API</p>
 
         <ul className="docs-nav-groups">
           {DOCS_NAV.filter((entry) => entry.type === 'group').map((group) => (
@@ -194,7 +194,7 @@ function ApiDocumentation() {
   }, [slug, navigate])
 
   useEffect(() => {
-    document.title = `${page.subtitle} | API Docs`
+    document.title = `${page.subtitle} | Oreng Gaming Studio API Docs`
   }, [page.subtitle])
 
   useEffect(() => {

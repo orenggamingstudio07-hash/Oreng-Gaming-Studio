@@ -1,7 +1,7 @@
 export const DOCS_VERSION = 'v1.0.0'
 
 const rawOperationsUrl =
-  import.meta.env.VITE_OPERATIONS_API_URL
+  import.meta.env.VITE_OPERATIONS_API_URL || 'https://operations.oreng.in'
 
 export const OPERATIONS_BASE_URL = rawOperationsUrl
   .trim()
@@ -12,7 +12,7 @@ export const OPERATIONS_HOST = (() => {
   try {
     return new URL(OPERATIONS_BASE_URL).host
   } catch {
-    return 'operations.dpbossking.com'
+    return 'operations.oreng.in'
   }
 })()
 
@@ -68,7 +68,7 @@ export const DOCS_PAGES = {
   changelog: {
     groupTitle: 'Changelog',
     subtitle: 'Release History',
-    intro: 'Summary of Games Services API releases and protocol updates.',
+    intro: 'Summary of Oreng Gaming Studio API releases and protocol updates.',
     blocks: [
       {
         type: 'table',
@@ -94,7 +94,7 @@ export const DOCS_PAGES = {
     groupTitle: 'API Information',
     subtitle: 'Introduction',
     intro:
-      'The Gamotech Games Services API lets partner platforms list active games, authenticate players, and launch game sessions via a single JSON-over-HTTP endpoint and a player redirect URL.',
+      'The Oreng Gaming Studio API lets partner platforms list active games, authenticate players, and launch game sessions via a single JSON-over-HTTP endpoint and a player redirect URL.',
     blocks: [
       {
         type: 'table',
@@ -491,7 +491,7 @@ Host: ${OPERATIONS_HOST}
         copyLabel: 'Copy Providers List sample response',
         kind: 'json',
         content:
-          '{"status":true,"message":[{"id":1,"code":"gamotech","image":"","name":"Gamotech"},{"id":2,"code":"apollo","image":"/media/images/providers/apollo.png","name":"ApolloGames"}]}',
+          '{"status":true,"message":[{"id":1,"code":"oreng","image":"","name":"Oreng Gaming Studio"},{"id":2,"code":"apollo","image":"/media/images/providers/apollo.png","name":"ApolloGames"}]}',
       },
       {
         type: 'table',
@@ -567,7 +567,7 @@ Host: ${OPERATIONS_HOST}
         copyLabel: 'Copy Games List sample response',
         kind: 'json',
         content:
-          '{"status":true,"message":[{"id":1234,"name":"Teen Patti","media":"https://cdn.example.com/teen-patti.png","provider":"gamotech","device":["desktop","mobile"],"currencies":["INR","USD"]}]}',
+          '{"status":true,"message":[{"id":1234,"name":"Teen Patti","media":"https://cdn.example.com/teen-patti.png","provider":"oreng","device":["desktop","mobile"],"currencies":["INR","USD"]}]}',
       },
       {
         type: 'table',
