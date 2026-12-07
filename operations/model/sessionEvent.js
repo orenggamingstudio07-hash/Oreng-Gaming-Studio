@@ -48,6 +48,26 @@ sessionEventSchema.index({
   created_at: -1,
 })
 
+// Indexes for 7-day round/event search and daily rollup/pruning
+sessionEventSchema.index({ created_at: -1 })
+sessionEventSchema.index({
+  event_type: 1,
+  'event_data.opType': 1,
+  created_at: -1,
+})
+sessionEventSchema.index({
+  event_type: 1,
+  'event_data.opType': 1,
+  'event_data.partner_code': 1,
+  created_at: -1,
+})
+sessionEventSchema.index({
+  event_type: 1,
+  'event_data.opType': 1,
+  'event_data.gid': 1,
+  created_at: -1,
+})
+
 const SessionEvent = mongoose.model('SessionEvent', sessionEventSchema)
 
 export default SessionEvent

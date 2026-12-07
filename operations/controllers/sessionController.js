@@ -6,6 +6,11 @@ import {
   fetchGameByGid,
   fetchOperatorByPartnerCode,
 } from '../services/backendApi.js'
+import {
+  recordSessionCreated,
+  recordSessionExpired,
+  recordSessionLaunched,
+} from '../services/statsSync.js'
 
 const DEFAULT_SESSION_TTL_SECONDS = 3600
 const OP_TYPE_LOGIN = '1050'
@@ -290,6 +295,8 @@ const handleLoginOperation = async ({ req, res, operator, clientIp, body }) => {
       ip_address: clientIp,
     },
   })
+
+  await recordSessionCreated(session)
 
   return res.status(200).json({
     status: true,
@@ -596,6 +603,7 @@ export const launchGame = async (req, res) => {
 
     if (isExpired) {
       if (session.status !== 'expired') {
+        const prevStatus = session.status
         session.status = 'expired'
         await session.save()
         await SessionEvent.create({
@@ -607,6 +615,7 @@ export const launchGame = async (req, res) => {
             gid,
           },
         })
+        await recordSessionExpired({ session, prevStatus })
       }
       return sendError(res, 410, 'ERR-0013: Session has expired.')
     }
@@ -670,6 +679,10 @@ export const launchGame = async (req, res) => {
         ? req.headers['user-agent']
         : null
 
+    const prevStatus = session.status
+    const prevGameCode = session.metadata?.game_code || null
+    const prevGid = session.gid || null
+
     session.status = 'active'
     session.gid = gid
     if (!session.started_at) session.started_at = new Date()
@@ -700,6 +713,13 @@ export const launchGame = async (req, res) => {
         ip_address: clientIp,
         user_agent: userAgent,
       },
+    })
+
+    await recordSessionLaunched({
+      session,
+      prevStatus,
+      prevGameCode,
+      prevGid,
     })
 
     return res.redirect(302, finalLaunchUrl)

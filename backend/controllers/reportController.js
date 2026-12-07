@@ -21,8 +21,12 @@ const handleError = (res, error, statusCode = 500) => {
 
 export const getDashboardStats = async (req, res) => {
   try {
-    const startOfToday = new Date()
-    startOfToday.setHours(0, 0, 0, 0)
+    const startOfToday = getSettlementCycleWindow(
+      'daily',
+      'current',
+      new Date(),
+      -330
+    ).from
 
     const [
       totalOperators,

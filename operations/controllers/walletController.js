@@ -10,6 +10,11 @@ import {
   requestOperatorBalance,
   requestOperatorCreditTransfer,
 } from '../services/seamlessWallet.js'
+import {
+  recordBalanceCallback,
+  recordCreditTransfer,
+  recordSessionExpired,
+} from '../services/statsSync.js'
 
 const sendError = (res, statusCode, message = 'ERR-0000: Generic error.') =>
   res.status(statusCode).json({
@@ -66,6 +71,7 @@ export const getUserBalance = async (req, res) => {
 
     if (isExpired) {
       if (session.status !== 'expired') {
+        const prevStatus = session.status
         session.status = 'expired'
         await session.save()
         await SessionEvent.create({
@@ -77,6 +83,7 @@ export const getUserBalance = async (req, res) => {
             source: 'balance',
           },
         })
+        await recordSessionExpired({ session, prevStatus })
       }
       return sendError(res, 410, 'ERR-0013: Session has expired.')
     }
@@ -96,6 +103,7 @@ export const getUserBalance = async (req, res) => {
 
     const result = await requestOperatorBalance({ session, operator })
 
+    const eventCreatedAt = new Date()
     await SessionEvent.create({
       session_id: session._id,
       operator_id: session.operator_id,
@@ -103,17 +111,26 @@ export const getUserBalance = async (req, res) => {
       event_data: {
         opType: OP_TYPE_BALANCE,
         partner_code: session.partner_code,
+        user_id: session.user_id || null,
+        username: session.username || null,
         callback_url: session.callback_url,
         status: result.ok,
         ...(result.ok
           ? { balance: result.balance }
           : { error: result.message }),
       },
+      created_at: eventCreatedAt,
     })
 
     if (!result.ok) {
       return sendError(res, result.statusCode, result.message)
     }
+
+    await recordBalanceCallback({
+      session,
+      balance: result.balance,
+      createdAt: eventCreatedAt,
+    })
 
     return res.status(200).json({
       status: true,
@@ -196,9 +213,10 @@ export const creditTransfer = async (req, res) => {
       )
     }
 
+    const rawRoundid = body.roundid ?? body.roundId ?? body.roundID
     const roundid =
-      body.roundid !== undefined && body.roundid !== null && String(body.roundid).trim()
-        ? String(body.roundid).trim()
+      rawRoundid !== undefined && rawRoundid !== null && String(rawRoundid).trim()
+        ? String(rawRoundid).trim()
         : null
 
     let session = null
@@ -274,6 +292,7 @@ export const creditTransfer = async (req, res) => {
       roundid,
     })
 
+    const eventCreatedAt = new Date()
     await SessionEvent.create({
       session_id: session._id,
       operator_id: session.operator_id,
@@ -281,6 +300,11 @@ export const creditTransfer = async (req, res) => {
       event_data: {
         opType: OP_TYPE_CREDIT_TRANSFER,
         partner_code: session.partner_code,
+        user_id: session.user_id || null,
+        username: session.username || null,
+        currency: session.currency || null,
+        game_code: session.metadata?.game_code || null,
+        game_name: session.metadata?.game_name || null,
         callback_url: session.callback_url,
         gid: rawGid,
         bet,
@@ -294,11 +318,23 @@ export const creditTransfer = async (req, res) => {
           ? { balance: result.balance }
           : { error: result.message }),
       },
+      created_at: eventCreatedAt,
     })
 
     if (!result.ok) {
       return sendError(res, result.statusCode, result.message)
     }
+
+    await recordCreditTransfer({
+      session,
+      gid: rawGid,
+      bet,
+      win,
+      game_type,
+      ttype,
+      balance: result.balance,
+      createdAt: eventCreatedAt,
+    })
 
     return res.status(200).json({
       status: true,

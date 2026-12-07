@@ -132,6 +132,14 @@ playerSessionSchema.index({
   createdAt: -1,
 })
 
+// Indexes for 7-day hot queries, wallet lookups, and daily rollup/pruning
+playerSessionSchema.index({ createdAt: -1 })
+playerSessionSchema.index({ partner_code: 1, createdAt: -1 })
+playerSessionSchema.index({ status: 1, createdAt: -1 })
+playerSessionSchema.index({ partner_code: 1, user_id: 1, createdAt: -1 })
+playerSessionSchema.index({ gid: 1, createdAt: -1 })
+playerSessionSchema.index({ 'metadata.game_code': 1, createdAt: -1 })
+
 const PlayerSession = mongoose.model('PlayerSession', playerSessionSchema)
 
 export default PlayerSession

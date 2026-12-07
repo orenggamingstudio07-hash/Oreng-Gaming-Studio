@@ -4,12 +4,15 @@ import connectDB from './config/db.js'
 import adminSessionRouter from './routes/adminSessionRoute.js'
 import sessionRouter from './routes/sessionRoute.js'
 import walletRouter from './routes/walletRoute.js'
+import { startStatsMaintenance } from './services/statsSync.js'
 
 const app = express()
 
 app.set('trust proxy', true)
 
-connectDB()
+connectDB().then(() => {
+  startStatsMaintenance()
+})
 
 app.use(express.json())
 

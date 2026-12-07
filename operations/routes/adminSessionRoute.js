@@ -7,11 +7,13 @@ import {
   getAdminSessionById,
   getAdminSessionStats,
   listAdminSessions,
+  syncAdminStats,
   trackAdminSession,
 } from '../controllers/adminSessionController.js'
 
 const adminSessionRouter = express.Router()
 
+adminSessionRouter.post('/maintenance/sync', syncAdminStats)
 adminSessionRouter.get('/track', trackAdminSession)
 adminSessionRouter.get('/players', getAdminPlayers)
 adminSessionRouter.get('/rounds', getAdminRounds)

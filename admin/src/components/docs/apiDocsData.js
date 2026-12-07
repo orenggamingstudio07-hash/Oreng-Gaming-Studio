@@ -761,7 +761,7 @@ Api-Key: PRIVATE_API_KEY
           {
             name: 'roundid',
             type: '?String',
-            description: 'Unique ID of the round.',
+            description: 'Unique ID of the round (optional; sent if provided).',
           },
           {
             name: 'extsess',
@@ -780,7 +780,7 @@ Api-Key: PRIVATE_API_KEY
 Content-Type: application/json; charset=utf-8
 Api-Key: PRIVATE_API_KEY
 
-{"opType":2052,"token":"1e5e5ad8-a2b09164-b240b1f1-e1ef5c62","user_id":"12345","bet":0.1,"win":0,"tranid":"27421","ttype":1,"game_type":"spin","gid":1001,"extsess":"external_session"}`,
+{"opType":2052,"token":"1e5e5ad8-a2b09164-b240b1f1-e1ef5c62","user_id":"12345","bet":0.1,"win":0,"tranid":"27421","ttype":1,"game_type":"spin","gid":1001,"roundid":"rnd8841","extsess":"external_session"}`,
       },
       {
         type: 'table',

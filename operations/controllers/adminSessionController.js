@@ -1,7 +1,19 @@
 import crypto from 'crypto'
 import mongoose from 'mongoose'
+import DailyPlayerStats from '../model/dailyPlayerStats.js'
+import DailyStats from '../model/dailyStats.js'
 import PlayerSession from '../model/playerSession.js'
+import PlayerStats from '../model/playerStats.js'
 import SessionEvent from '../model/sessionEvent.js'
+import { ensureStatsReady, runStatsMaintenance } from '../services/statsSync.js'
+import {
+  UNASSIGNED_GAME_CODE,
+  buildDayRangeFilter,
+  classifyRoundResult,
+  formatChartDateLabel,
+  getReportingDayKey,
+  shiftDayKey,
+} from '../utils/statsDate.js'
 
 const safeEqual = (a, b) => {
   if (!a || !b) return false
@@ -60,16 +72,68 @@ const serializeSessionEvent = (doc) => {
   }
 }
 
-const classifyRoundResult = (eventData = {}) => {
-  const bet = Number(eventData.bet || 0)
-  const win = Number(eventData.win || 0)
-  const ttype = Number(eventData.ttype || 1)
+const round2 = (value) => Math.round(Number(value || 0) * 100) / 100
 
-  if (ttype === 2 || eventData.game_type === 'refund') return 'DRAW'
-  if (win > bet) return 'WIN'
-  if (bet > 0 && win < bet) return 'LOSS'
-  if (bet > 0 && win === bet) return 'DRAW'
-  return 'UNKNOWN'
+const buildGameMatchFilter = (gameCode) => {
+  const upper = String(gameCode || '').trim().toUpperCase()
+  if (!upper) return {}
+  return {
+    $or: [{ game_code: upper }, { gid: upper }],
+  }
+}
+
+const buildRoundResultExprFilter = (resultFilter) => {
+  if (!resultFilter) return null
+
+  const betExpr = { $toDouble: { $ifNull: ['$event_data.bet', 0] } }
+  const winExpr = { $toDouble: { $ifNull: ['$event_data.win', 0] } }
+  const ttypeExpr = { $toInt: { $ifNull: ['$event_data.ttype', 1] } }
+  const isRefundExpr = {
+    $or: [
+      { $eq: [ttypeExpr, 2] },
+      { $eq: ['$event_data.game_type', 'refund'] },
+    ],
+  }
+
+  switch (resultFilter) {
+    case 'DRAW':
+      return {
+        $expr: {
+          $or: [
+            isRefundExpr,
+            { $and: [{ $gt: [betExpr, 0] }, { $eq: [winExpr, betExpr] }] },
+          ],
+        },
+      }
+    case 'WIN':
+      return {
+        $expr: {
+          $and: [{ $not: [isRefundExpr] }, { $gt: [winExpr, betExpr] }],
+        },
+      }
+    case 'LOSS':
+      return {
+        $expr: {
+          $and: [
+            { $not: [isRefundExpr] },
+            { $gt: [betExpr, 0] },
+            { $lt: [winExpr, betExpr] },
+          ],
+        },
+      }
+    case 'UNKNOWN':
+      return {
+        $expr: {
+          $and: [
+            { $not: [isRefundExpr] },
+            { $lte: [winExpr, betExpr] },
+            { $lte: [betExpr, 0] },
+          ],
+        },
+      }
+    default:
+      return null
+  }
 }
 
 const buildDateRangeFilter = (from, to, field = 'createdAt') => {
@@ -246,171 +310,115 @@ const buildSessionStatsPayload = async ({
   from,
   to,
 }) => {
-  const sessionFilter = buildSessionFilter({
-    operatorId,
-    gameCode,
-    from,
-    to,
-  })
+  await ensureStatsReady()
 
-  const [sessionStatusGroups, distinctPlayers, matchingSessions] =
-    await Promise.all([
-      PlayerSession.aggregate([
-        { $match: sessionFilter },
-        { $group: { _id: '$status', count: { $sum: 1 } } },
-      ]),
-      PlayerSession.distinct('user_id', {
-        ...sessionFilter,
-        user_id: { $nin: [null, ''] },
-      }),
-      gameCode || operatorId
-        ? PlayerSession.find(sessionFilter)
-            .select('_id user_id username partner_code gid metadata currency')
-            .lean()
-        : Promise.resolve([]),
-    ])
-
-  const statusCounts = {
-    created: 0,
-    active: 0,
-    closed: 0,
-    expired: 0,
-    failed: 0,
-  }
-  let totalSessions = 0
-  for (const grp of sessionStatusGroups) {
-    const key = String(grp._id || '').toLowerCase()
-    if (key in statusCounts) statusCounts[key] = grp.count
-    totalSessions += grp.count
+  const statsMatch = {
+    ...buildDayRangeFilter(from, to, 'date'),
+    ...(operatorId
+      ? { partner_code: String(operatorId).trim().toUpperCase() }
+      : {}),
+    ...buildGameMatchFilter(gameCode),
   }
 
-  const eventFilter = {
-    event_type: 'callback_received',
-    'event_data.opType': 2052,
-    'event_data.status': true,
-    ...buildDateRangeFilter(from, to, 'created_at'),
-  }
+  const [summaryRows, uniquePlayerRows, byPlayerRows] = await Promise.all([
+    DailyStats.aggregate([
+      { $match: statsMatch },
+      {
+        $group: {
+          _id: null,
+          totalSessions: { $sum: '$total_sessions' },
+          createdSessions: { $sum: '$created_sessions' },
+          activeSessions: { $sum: '$active_sessions' },
+          closedSessions: { $sum: '$closed_sessions' },
+          expiredSessions: { $sum: '$expired_sessions' },
+          failedSessions: { $sum: '$failed_sessions' },
+          totalRounds: { $sum: '$total_rounds' },
+          wins: { $sum: '$wins' },
+          losses: { $sum: '$losses' },
+          draws: { $sum: '$draws' },
+          unknown: { $sum: '$unknown' },
+          totalBet: { $sum: '$total_bet' },
+          totalPayout: { $sum: '$total_payout' },
+        },
+      },
+    ]),
+    DailyPlayerStats.aggregate([
+      {
+        $match: {
+          ...statsMatch,
+          user_id: { $nin: [null, ''] },
+        },
+      },
+      { $group: { _id: '$user_id' } },
+      { $count: 'count' },
+    ]),
+    DailyPlayerStats.aggregate([
+      {
+        $match: {
+          $and: [
+            statsMatch,
+            {
+              $or: [
+                { total_rounds: { $gt: 0 } },
+                { refund_count: { $gt: 0 } },
+              ],
+            },
+          ],
+        },
+      },
+      { $sort: { last_active_at: 1 } },
+      {
+        $group: {
+          _id: '$player_key',
+          playerUsername: { $last: '$username' },
+          totalRounds: { $sum: '$total_rounds' },
+          wins: { $sum: '$wins' },
+          losses: { $sum: '$losses' },
+          draws: { $sum: '$draws' },
+          totalBet: { $sum: '$total_bet' },
+          totalPayout: { $sum: '$total_payout' },
+        },
+      },
+    ]),
+  ])
 
-  if (operatorId) {
-    eventFilter['event_data.partner_code'] = String(operatorId)
-      .trim()
-      .toUpperCase()
-  }
+  const summaryDoc = summaryRows[0] || {}
+  const uniquePlayers = Number(uniquePlayerRows[0]?.count || 0)
 
-  if (gameCode) {
-    const escaped = escapeRegex(String(gameCode).trim())
-    const regex = new RegExp(`^${escaped}$`, 'i')
-    const sessionIds = matchingSessions.map((s) => s._id)
-    eventFilter.$or = [
-      { 'event_data.gid': regex },
-      ...(sessionIds.length ? [{ session_id: { $in: sessionIds } }] : []),
-    ]
-  }
-
-  const transferEvents = await SessionEvent.find(eventFilter)
-    .sort({ created_at: -1 })
-    .lean()
-
-  const sessionIdsNeeded = Array.from(
-    new Set(transferEvents.map((e) => String(e.session_id)))
-  )
-  const sessionsForEvents = sessionIdsNeeded.length
-    ? await PlayerSession.find({ _id: { $in: sessionIdsNeeded } })
-        .select('user_id username partner_code currency')
-        .lean()
-    : []
-
-  const sessionMap = new Map(
-    sessionsForEvents.map((s) => [String(s._id), s])
-  )
-
-  let totalRounds = 0
-  let wins = 0
-  let losses = 0
-  let draws = 0
-  let unknown = 0
-  let totalBet = 0
-  let totalPayout = 0
-  const playerMap = new Map()
-
-  for (const ev of transferEvents) {
-    const data = ev.event_data || {}
-    const bet = Number(data.bet || 0)
-    const win = Number(data.win || 0)
-    const ttype = Number(data.ttype || 1)
-    const isRefund = ttype === 2 || data.game_type === 'refund'
-
-    const sess = sessionMap.get(String(ev.session_id))
-    const playerId = sess?.user_id || sess?.username || 'unknown'
-    const playerUsername = sess?.username || playerId
-
-    if (!playerMap.has(playerId)) {
-      playerMap.set(playerId, {
-        playerId,
-        playerUsername,
-        totalRounds: 0,
-        wins: 0,
-        losses: 0,
-        draws: 0,
-        totalBet: 0,
-        totalPayout: 0,
-        netPayout: 0,
-      })
-    }
-
-    const playerRow = playerMap.get(playerId)
-
-    if (isRefund) {
-      totalBet -= bet
-      playerRow.totalBet -= bet
-      playerRow.netPayout = playerRow.totalPayout - playerRow.totalBet
-      continue
-    }
-
-    const result = classifyRoundResult(data)
-    totalRounds += 1
-    totalBet += bet
-    totalPayout += win
-
-    playerRow.totalRounds += 1
-    playerRow.totalBet += bet
-    playerRow.totalPayout += win
-    playerRow.netPayout = playerRow.totalPayout - playerRow.totalBet
-
-    if (result === 'WIN') {
-      wins += 1
-      playerRow.wins += 1
-    } else if (result === 'LOSS') {
-      losses += 1
-      playerRow.losses += 1
-    } else if (result === 'DRAW') {
-      draws += 1
-      playerRow.draws += 1
-    } else {
-      unknown += 1
-    }
-  }
-
-  const byPlayer = Array.from(playerMap.values()).sort(
-    (a, b) => b.totalBet - a.totalBet || b.totalRounds - a.totalRounds
-  )
+  const byPlayer = byPlayerRows
+    .map((p) => {
+      const totalBet = round2(p.totalBet)
+      const totalPayout = round2(p.totalPayout)
+      return {
+        playerId: p._id || 'unknown',
+        playerUsername: p.playerUsername || p._id || 'unknown',
+        totalRounds: Number(p.totalRounds || 0),
+        wins: Number(p.wins || 0),
+        losses: Number(p.losses || 0),
+        draws: Number(p.draws || 0),
+        totalBet,
+        totalPayout,
+        netPayout: round2(totalPayout - totalBet),
+      }
+    })
+    .sort((a, b) => b.totalBet - a.totalBet || b.totalRounds - a.totalRounds)
 
   return {
     summary: {
-      totalSessions,
-      activeSessions: statusCounts.active,
-      createdSessions: statusCounts.created,
-      closedSessions: statusCounts.closed,
-      expiredSessions: statusCounts.expired,
-      failedSessions: statusCounts.failed,
-      uniquePlayers: distinctPlayers.length,
-      totalRounds,
-      wins,
-      losses,
-      draws,
-      unknown,
-      totalBet: Math.round(totalBet * 100) / 100,
-      totalPayout: Math.round(totalPayout * 100) / 100,
+      totalSessions: Number(summaryDoc.totalSessions || 0),
+      activeSessions: Number(summaryDoc.activeSessions || 0),
+      createdSessions: Number(summaryDoc.createdSessions || 0),
+      closedSessions: Number(summaryDoc.closedSessions || 0),
+      expiredSessions: Number(summaryDoc.expiredSessions || 0),
+      failedSessions: Number(summaryDoc.failedSessions || 0),
+      uniquePlayers,
+      totalRounds: Number(summaryDoc.totalRounds || 0),
+      wins: Number(summaryDoc.wins || 0),
+      losses: Number(summaryDoc.losses || 0),
+      draws: Number(summaryDoc.draws || 0),
+      unknown: Number(summaryDoc.unknown || 0),
+      totalBet: round2(summaryDoc.totalBet),
+      totalPayout: round2(summaryDoc.totalPayout),
     },
     byPlayer,
   }
@@ -482,13 +490,24 @@ export const getAdminRoundEvents = async (req, res) => {
       const sessionIds = matchingSessions.map((s) => s._id)
       eventFilter.$or = [
         { 'event_data.gid': regex },
+        { 'event_data.game_code': regex },
         ...(sessionIds.length ? [{ session_id: { $in: sessionIds } }] : []),
       ]
     }
 
-    const rawEvents = await SessionEvent.find(eventFilter)
-      .sort({ created_at: -1 })
-      .lean()
+    const resultExpr = buildRoundResultExprFilter(resultFilter)
+    if (resultExpr) {
+      eventFilter.$and = [resultExpr]
+    }
+
+    const [rawEvents, total] = await Promise.all([
+      SessionEvent.find(eventFilter)
+        .sort({ created_at: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      SessionEvent.countDocuments(eventFilter),
+    ])
 
     const sessionIds = Array.from(
       new Set(rawEvents.map((e) => String(e.session_id)))
@@ -501,36 +520,37 @@ export const getAdminRoundEvents = async (req, res) => {
 
     const sessionMap = new Map(sessions.map((s) => [String(s._id), s]))
 
-    const mapped = rawEvents
-      .map((ev) => {
-        const data = ev.event_data || {}
-        const sess = sessionMap.get(String(ev.session_id))
-        const result = classifyRoundResult(data)
-        return {
-          _id: ev._id,
-          createdAt: ev.created_at,
-          playerUsername: sess?.username || '—',
-          playerId: sess?.user_id || '—',
-          gameCode: data.gid || sess?.metadata?.game_code || sess?.gid || '—',
-          operatorId: data.partner_code || sess?.partner_code || '—',
-          result,
-          betAmount: Number(data.bet || 0),
-          payout: Number(data.win || 0),
-          currency: sess?.currency || 'INR',
-          roundId: data.roundid || data.tranid || '—',
-          sessionId: String(ev.session_id),
-          payload: data,
-        }
-      })
-      .filter((item) => (!resultFilter ? true : item.result === resultFilter))
+    const events = rawEvents.map((ev) => {
+      const data = ev.event_data || {}
+      const sess = sessionMap.get(String(ev.session_id))
+      const result = classifyRoundResult(data)
+      return {
+        _id: ev._id,
+        createdAt: ev.created_at,
+        playerUsername: data.username || sess?.username || '—',
+        playerId: data.user_id || sess?.user_id || '—',
+        gameCode:
+          data.gid ||
+          data.game_code ||
+          sess?.metadata?.game_code ||
+          sess?.gid ||
+          '—',
+        operatorId: data.partner_code || sess?.partner_code || '—',
+        result,
+        betAmount: Number(data.bet || 0),
+        payout: Number(data.win || 0),
+        currency: data.currency || sess?.currency || 'INR',
+        roundId: data.roundid || data.tranid || '—',
+        sessionId: String(ev.session_id),
+        payload: data,
+      }
+    })
 
-    const total = mapped.length
     const totalPages = Math.max(1, Math.ceil(total / limit))
-    const paged = mapped.slice((page - 1) * limit, page * limit)
 
     res.status(200).json({
       success: true,
-      events: paged,
+      events,
       pagination: {
         page,
         limit,
@@ -555,6 +575,8 @@ export const getAdminPlayers = async (req, res) => {
       })
     }
 
+    await ensureStatsReady()
+
     const match = {}
     if (req.query.operatorId) {
       match.partner_code = String(req.query.operatorId).trim().toUpperCase()
@@ -565,173 +587,36 @@ export const getAdminPlayers = async (req, res) => {
       match.$or = [{ username: regex }, { user_id: regex }]
     }
 
-    const aggregatedPlayers = await PlayerSession.aggregate([
-      { $match: match },
-      { $sort: { createdAt: -1 } },
-      {
-        $group: {
-          _id: {
-            partner_code: '$partner_code',
-            playerKey: { $ifNull: ['$user_id', '$username'] },
-          },
-          user_id: { $first: '$user_id' },
-          username: { $first: '$username' },
-          partner_code: { $first: '$partner_code' },
-          currency: { $first: '$currency' },
-          lastGameName: { $first: '$metadata.game_name' },
-          lastGameCode: { $first: '$metadata.game_code' },
-          lastGid: { $first: '$gid' },
-          lastSessionId: { $first: '$_id' },
-          lastStatus: { $first: '$status' },
-          totalSessions: { $sum: 1 },
-          activeSessions: {
-            $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] },
-          },
-          joinedAt: { $min: '$createdAt' },
-          lastActiveAt: { $max: '$createdAt' },
-          sessionIds: { $push: '$_id' },
-        },
-      },
-      { $sort: { lastActiveAt: -1 } },
-    ])
+    const playerRows = await PlayerStats.find(match)
+      .sort({ last_active_at: -1 })
+      .lean()
 
-    const allSessionIds = aggregatedPlayers.flatMap((p) => p.sessionIds)
-
-    const [latestBalances, roundStats] = allSessionIds.length
-      ? await Promise.all([
-          SessionEvent.aggregate([
-            {
-              $match: {
-                session_id: { $in: allSessionIds },
-                event_type: 'callback_received',
-                'event_data.status': true,
-                'event_data.balance': { $type: 'number' },
-              },
-            },
-            { $sort: { created_at: -1 } },
-            {
-              $group: {
-                _id: '$session_id',
-                balance: { $first: '$event_data.balance' },
-                createdAt: { $first: '$created_at' },
-              },
-            },
-          ]),
-          SessionEvent.aggregate([
-            {
-              $match: {
-                session_id: { $in: allSessionIds },
-                event_type: 'callback_received',
-                'event_data.opType': 2052,
-                'event_data.status': true,
-              },
-            },
-            {
-              $group: {
-                _id: '$session_id',
-                rounds: {
-                  $sum: {
-                    $cond: [
-                      {
-                        $or: [
-                          { $eq: ['$event_data.ttype', 2] },
-                          { $eq: ['$event_data.game_type', 'refund'] },
-                        ],
-                      },
-                      0,
-                      1,
-                    ],
-                  },
-                },
-                totalBet: {
-                  $sum: {
-                    $cond: [
-                      {
-                        $or: [
-                          { $eq: ['$event_data.ttype', 2] },
-                          { $eq: ['$event_data.game_type', 'refund'] },
-                        ],
-                      },
-                      { $multiply: [{ $ifNull: ['$event_data.bet', 0] }, -1] },
-                      { $ifNull: ['$event_data.bet', 0] },
-                    ],
-                  },
-                },
-                totalPayout: {
-                  $sum: {
-                    $cond: [
-                      {
-                        $or: [
-                          { $eq: ['$event_data.ttype', 2] },
-                          { $eq: ['$event_data.game_type', 'refund'] },
-                        ],
-                      },
-                      0,
-                      { $ifNull: ['$event_data.win', 0] },
-                    ],
-                  },
-                },
-              },
-            },
-          ]),
-        ])
-      : [[], []]
-
-    const balanceBySession = new Map(
-      latestBalances.map((b) => [String(b._id), b])
-    )
-    const statsBySession = new Map(
-      roundStats.map((r) => [String(r._id), r])
-    )
-
-    const players = aggregatedPlayers.map((p) => {
-      let balance = null
-      let balanceTs = 0
-      let totalRounds = 0
-      let totalBet = 0
-      let totalPayout = 0
-
-      for (const sid of p.sessionIds) {
-        const key = String(sid)
-        const b = balanceBySession.get(key)
-        if (b) {
-          const ts = new Date(b.createdAt).getTime()
-          if (ts >= balanceTs) {
-            balanceTs = ts
-            balance = b.balance
-          }
-        }
-
-        const st = statsBySession.get(key)
-        if (st) {
-          totalRounds += st.rounds || 0
-          totalBet += st.totalBet || 0
-          totalPayout += st.totalPayout || 0
-        }
-      }
-
+    const players = playerRows.map((p) => {
       const lastGame =
-        p.lastGameName && (p.lastGameCode || p.lastGid)
-          ? `${p.lastGameName} (${p.lastGameCode || p.lastGid})`
-          : p.lastGameName || p.lastGameCode || p.lastGid || '—'
+        p.last_game_name && (p.last_game_code || p.last_gid)
+          ? `${p.last_game_name} (${p.last_game_code || p.last_gid})`
+          : p.last_game_name || p.last_game_code || p.last_gid || '—'
 
       return {
-        id: p.user_id || p.username,
+        id: p.user_id || p.username || p.player_key,
         name: p.username || p.user_id || '—',
         operator: p.partner_code,
         game: lastGame,
         currency: p.currency || 'INR',
-        balance: balance ?? 0,
-        hasBalance: balance !== null,
-        totalSessions: p.totalSessions,
-        activeSessions: p.activeSessions,
-        totalRounds,
-        totalBet: Math.round(totalBet * 100) / 100,
-        totalPayout: Math.round(totalPayout * 100) / 100,
-        status: p.activeSessions > 0 ? 'active' : p.lastStatus || 'inactive',
-        joinedAt: p.joinedAt,
-        lastActiveAt: p.lastActiveAt,
-        lastSessionId: String(p.lastSessionId),
+        balance: p.has_balance ? p.last_balance ?? 0 : 0,
+        hasBalance: Boolean(p.has_balance),
+        totalSessions: Number(p.total_sessions || 0),
+        activeSessions: Number(p.active_sessions || 0),
+        totalRounds: Number(p.total_rounds || 0),
+        totalBet: round2(p.total_bet),
+        totalPayout: round2(p.total_payout),
+        status:
+          Number(p.active_sessions || 0) > 0
+            ? 'active'
+            : p.last_status || 'inactive',
+        joinedAt: p.joined_at,
+        lastActiveAt: p.last_active_at,
+        lastSessionId: p.last_session_id ? String(p.last_session_id) : null,
       }
     })
 
@@ -790,6 +675,7 @@ export const getAdminRounds = async (req, res) => {
       const sessionIds = matchingSessions.map((s) => s._id)
       eventFilter.$or = [
         { 'event_data.gid': regex },
+        { 'event_data.game_code': regex },
         ...(sessionIds.length ? [{ session_id: { $in: sessionIds } }] : []),
       ]
     }
@@ -831,12 +717,17 @@ export const getAdminRounds = async (req, res) => {
           hasExplicitRoundId: Boolean(rawRoundId),
           sessionId: String(ev.session_id),
           operatorId: data.partner_code || sess?.partner_code || '—',
-          gameCode: sess?.metadata?.game_code || sess?.gid || data.gid || '—',
-          gameName: sess?.metadata?.game_name || null,
+          gameCode:
+            sess?.metadata?.game_code ||
+            data.game_code ||
+            sess?.gid ||
+            data.gid ||
+            '—',
+          gameName: sess?.metadata?.game_name || data.game_name || null,
           gid: data.gid || sess?.gid || null,
-          playerId: sess?.user_id || '—',
-          playerUsername: sess?.username || '—',
-          currency: sess?.currency || 'INR',
+          playerId: sess?.user_id || data.user_id || '—',
+          playerUsername: sess?.username || data.username || '—',
+          currency: sess?.currency || data.currency || 'INR',
           gameTypesSet: new Set(),
           betAmount: 0,
           payout: 0,
@@ -1032,207 +923,234 @@ export const getAdminRevenue = async (req, res) => {
       })
     }
 
-    const eventFilter = {
-      event_type: 'callback_received',
-      'event_data.opType': 2052,
-      'event_data.status': true,
-      ...buildDateRangeFilter(req.query.from, req.query.to, 'created_at'),
+    await ensureStatsReady()
+
+    const baseMatch = {
+      ...buildDayRangeFilter(req.query.from, req.query.to, 'date'),
     }
 
     if (req.query.operatorId) {
-      eventFilter['event_data.partner_code'] = String(req.query.operatorId)
+      baseMatch.partner_code = String(req.query.operatorId)
         .trim()
         .toUpperCase()
     }
 
-    const events = await SessionEvent.find(eventFilter)
-      .sort({ created_at: 1 })
-      .lean()
-
-    const sessionIds = Array.from(
-      new Set(events.map((e) => String(e.session_id)))
-    )
-    const sessions = sessionIds.length
-      ? await PlayerSession.find({ _id: { $in: sessionIds } })
-          .select('user_id username partner_code gid currency metadata')
-          .lean()
-      : []
-
-    const sessionMap = new Map(sessions.map((s) => [String(s._id), s]))
-
-    let totalBet = 0
-    let totalPayout = 0
-    let totalRounds = 0
-
-    const operatorMap = new Map()
-    const gameMap = new Map()
-    const dailyMap = new Map()
-
-    const now = Date.now()
-    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000
-    const currentPeriodStart = now - thirtyDaysMs
-    const prevPeriodStart = now - thirtyDaysMs * 2
-    let current30dRev = 0
-    let prev30dRev = 0
-
-    for (const ev of events) {
-      const data = ev.event_data || {}
-      const sess = sessionMap.get(String(ev.session_id))
-      const bet = Number(data.bet || 0)
-      const win = Number(data.win || 0)
-      const ttype = Number(data.ttype || 1)
-      const gameType = String(data.game_type || 'spin').toLowerCase()
-      const isRefund = ttype === 2 || gameType === 'refund'
-
-      const effectiveBet = isRefund ? -bet : bet
-      const effectiveWin = isRefund ? 0 : win
-      const roundDelta = isRefund ? 0 : 1
-      const revDelta = effectiveBet - effectiveWin
-
-      totalBet += effectiveBet
-      totalPayout += effectiveWin
-      totalRounds += roundDelta
-
-      const ts = new Date(ev.created_at).getTime()
-      if (ts >= currentPeriodStart) {
-        current30dRev += revDelta
-      } else if (ts >= prevPeriodStart) {
-        prev30dRev += revDelta
-      }
-
-      // 1. Operator aggregation
-      const operatorId =
-        data.partner_code || sess?.partner_code || 'UNKNOWN'
-      if (!operatorMap.has(operatorId)) {
-        operatorMap.set(operatorId, {
-          operatorId,
-          totalBet: 0,
-          totalPayout: 0,
-          revenue: 0,
-          rounds: 0,
-          players: new Set(),
-        })
-      }
-      const opEntry = operatorMap.get(operatorId)
-      opEntry.totalBet += effectiveBet
-      opEntry.totalPayout += effectiveWin
-      opEntry.revenue += revDelta
-      opEntry.rounds += roundDelta
-      if (sess?.user_id || sess?.username) {
-        opEntry.players.add(String(sess.user_id || sess.username))
-      }
-
-      // 2. Game aggregation
-      const gameCode = String(
-        sess?.metadata?.game_code || sess?.gid || data.gid || 'UNKNOWN'
-      ).toUpperCase()
-      const gameName = sess?.metadata?.game_name || gameCode
-      if (!gameMap.has(gameCode)) {
-        gameMap.set(gameCode, {
-          code: gameCode,
-          name: gameName,
-          bets: 0,
-          payouts: 0,
-          revenue: 0,
-          rounds: 0,
-          players: new Set(),
-        })
-      }
-      const gameEntry = gameMap.get(gameCode)
-      if (sess?.metadata?.game_name) {
-        gameEntry.name = sess.metadata.game_name
-      }
-      gameEntry.bets += effectiveBet
-      gameEntry.payouts += effectiveWin
-      gameEntry.revenue += revDelta
-      gameEntry.rounds += roundDelta
-      if (sess?.user_id || sess?.username) {
-        gameEntry.players.add(String(sess.user_id || sess.username))
-      }
-
-      // 3. Daily chart aggregation
-      const dayKey = new Date(ev.created_at).toISOString().slice(0, 10)
-      if (!dailyMap.has(dayKey)) {
-        dailyMap.set(dayKey, {
-          isoDate: dayKey,
-          date: new Date(dayKey).toLocaleDateString('en-IN', {
-            day: '2-digit',
-            month: 'short',
-          }),
-          bets: 0,
-          payouts: 0,
-          value: 0,
-          rounds: 0,
-        })
-      }
-      const dayEntry = dailyMap.get(dayKey)
-      dayEntry.bets += effectiveBet
-      dayEntry.payouts += effectiveWin
-      dayEntry.value += revDelta
-      dayEntry.rounds += roundDelta
+    const activeRoundMatch = {
+      $or: [{ total_rounds: { $gt: 0 } }, { refund_count: { $gt: 0 } }],
     }
 
-    const totalRevenue = Math.round((totalBet - totalPayout) * 100) / 100
-    const roundedBet = Math.round(totalBet * 100) / 100
-    const roundedPayout = Math.round(totalPayout * 100) / 100
+    const todayKey = getReportingDayKey(new Date())
+    const cur30Start = shiftDayKey(todayKey, -29)
+    const prev30Start = shiftDayKey(todayKey, -59)
+
+    const [statsFacetRes, playerFacetRes] = await Promise.all([
+      DailyStats.aggregate([
+        { $match: { ...baseMatch, ...activeRoundMatch } },
+        {
+          $facet: {
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  totalBet: { $sum: '$total_bet' },
+                  totalPayout: { $sum: '$total_payout' },
+                  totalRounds: { $sum: '$total_rounds' },
+                  current30dRev: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $gte: ['$date', cur30Start] },
+                            { $lte: ['$date', todayKey] },
+                          ],
+                        },
+                        '$ggr',
+                        0,
+                      ],
+                    },
+                  },
+                  prev30dRev: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $gte: ['$date', prev30Start] },
+                            { $lt: ['$date', cur30Start] },
+                          ],
+                        },
+                        '$ggr',
+                        0,
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+            byOperator: [
+              {
+                $group: {
+                  _id: '$partner_code',
+                  totalBet: { $sum: '$total_bet' },
+                  totalPayout: { $sum: '$total_payout' },
+                  revenue: { $sum: '$ggr' },
+                  rounds: { $sum: '$total_rounds' },
+                },
+              },
+            ],
+            byGame: [
+              { $match: { game_code: { $ne: UNASSIGNED_GAME_CODE } } },
+              {
+                $group: {
+                  _id: '$game_code',
+                  name: { $max: '$game_name' },
+                  bets: { $sum: '$total_bet' },
+                  payouts: { $sum: '$total_payout' },
+                  revenue: { $sum: '$ggr' },
+                  rounds: { $sum: '$total_rounds' },
+                },
+              },
+            ],
+            byDay: [
+              {
+                $group: {
+                  _id: '$date',
+                  bets: { $sum: '$total_bet' },
+                  payouts: { $sum: '$total_payout' },
+                  value: { $sum: '$ggr' },
+                  rounds: { $sum: '$total_rounds' },
+                },
+              },
+              { $sort: { _id: 1 } },
+            ],
+          },
+        },
+      ]),
+      DailyPlayerStats.aggregate([
+        { $match: { ...baseMatch, ...activeRoundMatch } },
+        {
+          $facet: {
+            byOperator: [
+              {
+                $group: {
+                  _id: {
+                    partner_code: '$partner_code',
+                    player_key: '$player_key',
+                  },
+                },
+              },
+              {
+                $group: {
+                  _id: '$_id.partner_code',
+                  players: { $sum: 1 },
+                },
+              },
+            ],
+            byGame: [
+              { $match: { game_code: { $ne: UNASSIGNED_GAME_CODE } } },
+              {
+                $group: {
+                  _id: {
+                    game_code: '$game_code',
+                    player_key: '$player_key',
+                  },
+                },
+              },
+              {
+                $group: {
+                  _id: '$_id.game_code',
+                  players: { $sum: 1 },
+                },
+              },
+            ],
+          },
+        },
+      ]),
+    ])
+
+    const statsFacet = statsFacetRes[0] || {}
+    const playerFacet = playerFacetRes[0] || {}
+
+    const totalsDoc = statsFacet.totals?.[0] || {}
+    const totalBet = Number(totalsDoc.totalBet || 0)
+    const totalPayout = Number(totalsDoc.totalPayout || 0)
+    const totalRounds = Number(totalsDoc.totalRounds || 0)
+    const current30dRev = Number(totalsDoc.current30dRev || 0)
+    const prev30dRev = Number(totalsDoc.prev30dRev || 0)
+
+    const totalRevenue = round2(totalBet - totalPayout)
+    const roundedBet = round2(totalBet)
+    const roundedPayout = round2(totalPayout)
 
     const monthlyGrowth =
       prev30dRev !== 0
-        ? Math.round(((current30dRev - prev30dRev) / Math.abs(prev30dRev)) * 1000) / 10
+        ? Math.round(
+            ((current30dRev - prev30dRev) / Math.abs(prev30dRev)) * 1000
+          ) / 10
         : current30dRev > 0
           ? 100
           : 0
 
-    const byOperatorRaw = Array.from(operatorMap.values())
+    const operatorPlayersMap = new Map(
+      (playerFacet.byOperator || []).map((row) => [row._id, row.players])
+    )
+    const gamePlayersMap = new Map(
+      (playerFacet.byGame || []).map((row) => [row._id, row.players])
+    )
+
+    const byOperatorRaw = statsFacet.byOperator || []
     const totalAbsOpRev =
-      byOperatorRaw.reduce((sum, o) => sum + Math.max(0, o.revenue), 0) || 1
+      byOperatorRaw.reduce((sum, o) => sum + Math.max(0, o.revenue || 0), 0) ||
+      1
 
     const byOperator = byOperatorRaw
-      .map((o) => ({
-        operatorId: o.operatorId,
-        totalBet: Math.round(o.totalBet * 100) / 100,
-        totalPayout: Math.round(o.totalPayout * 100) / 100,
-        revenue: Math.round(o.revenue * 100) / 100,
-        rtp:
-          o.totalBet > 0
-            ? Math.round((o.totalPayout / o.totalBet) * 10000) / 100
-            : 0,
-        rounds: o.rounds,
-        players: o.players.size,
-        share:
-          o.revenue > 0
-            ? Math.round((o.revenue / totalAbsOpRev) * 1000) / 10
-            : 0,
-      }))
+      .map((o) => {
+        const bet = round2(o.totalBet)
+        const payout = round2(o.totalPayout)
+        const rev = round2(o.revenue)
+        return {
+          operatorId: o._id,
+          totalBet: bet,
+          totalPayout: payout,
+          revenue: rev,
+          rtp: bet > 0 ? Math.round((payout / bet) * 10000) / 100 : 0,
+          rounds: Number(o.rounds || 0),
+          players: Number(operatorPlayersMap.get(o._id) || 0),
+          share:
+            rev > 0 ? Math.round((rev / totalAbsOpRev) * 1000) / 10 : 0,
+        }
+      })
       .sort((a, b) => b.revenue - a.revenue || b.totalBet - a.totalBet)
 
-    const allGames = Array.from(gameMap.values()).sort(
-      (a, b) => b.revenue - a.revenue || b.bets - a.bets
+    const allGames = [...(statsFacet.byGame || [])].sort(
+      (a, b) =>
+        (b.revenue || 0) - (a.revenue || 0) || (b.bets || 0) - (a.bets || 0)
     )
+
     const positiveGameRevSum = allGames
       .slice(0, 5)
-      .reduce((sum, g) => sum + Math.max(0, g.revenue), 0)
+      .reduce((sum, g) => sum + Math.max(0, g.revenue || 0), 0)
     const shareDenominator =
       positiveGameRevSum > 0
         ? positiveGameRevSum
-        : allGames.slice(0, 5).reduce((sum, g) => sum + Math.max(0, g.bets), 0) ||
-          1
+        : allGames
+            .slice(0, 5)
+            .reduce((sum, g) => sum + Math.max(0, g.bets || 0), 0) || 1
 
     const totalAbsGameRev =
-      allGames.reduce((sum, g) => sum + Math.max(0, g.revenue), 0) || 1
+      allGames.reduce((sum, g) => sum + Math.max(0, g.revenue || 0), 0) || 1
 
     const byGame = allGames.map((g) => {
-      const bets = Math.round(g.bets * 100) / 100
-      const payouts = Math.round(g.payouts * 100) / 100
-      const revenue = Math.round(g.revenue * 100) / 100
+      const bets = round2(g.bets)
+      const payouts = round2(g.payouts)
+      const revenue = round2(g.revenue)
       return {
-        name: g.name,
-        code: g.code,
+        name: g.name || g._id,
+        code: g._id,
         bets,
         payouts,
         revenue,
-        rounds: g.rounds,
-        players: g.players.size,
+        rounds: Number(g.rounds || 0),
+        players: Number(gamePlayersMap.get(g._id) || 0),
         rtp: bets > 0 ? Math.round((payouts / bets) * 10000) / 100 : 0,
         share:
           revenue > 0
@@ -1242,28 +1160,29 @@ export const getAdminRevenue = async (req, res) => {
     })
 
     const topGames = allGames.slice(0, 5).map((g) => {
-      const basis = positiveGameRevSum > 0 ? Math.max(0, g.revenue) : Math.max(0, g.bets)
+      const basis =
+        positiveGameRevSum > 0
+          ? Math.max(0, g.revenue || 0)
+          : Math.max(0, g.bets || 0)
       return {
-        name: g.name,
-        code: g.code,
-        bets: Math.round(g.bets * 100) / 100,
-        payouts: Math.round(g.payouts * 100) / 100,
-        revenue: Math.round(g.revenue * 100) / 100,
-        rounds: g.rounds,
+        name: g.name || g._id,
+        code: g._id,
+        bets: round2(g.bets),
+        payouts: round2(g.payouts),
+        revenue: round2(g.revenue),
+        rounds: Number(g.rounds || 0),
         percentage: Math.round((basis / shareDenominator) * 100),
       }
     })
 
-    const revenueChart = Array.from(dailyMap.values())
-      .sort((a, b) => a.isoDate.localeCompare(b.isoDate))
-      .map((d) => ({
-        date: d.date,
-        isoDate: d.isoDate,
-        value: Math.round(d.value * 100) / 100,
-        bets: Math.round(d.bets * 100) / 100,
-        payouts: Math.round(d.payouts * 100) / 100,
-        rounds: d.rounds,
-      }))
+    const revenueChart = (statsFacet.byDay || []).map((d) => ({
+      date: formatChartDateLabel(d._id),
+      isoDate: d._id,
+      value: round2(d.value),
+      bets: round2(d.bets),
+      payouts: round2(d.payouts),
+      rounds: Number(d.rounds || 0),
+    }))
 
     res.status(200).json({
       success: true,
@@ -1296,6 +1215,31 @@ export const getAdminRevenue = async (req, res) => {
     res.status(500).json({
       success: false,
       message: error.message || 'Failed to compute revenue stats',
+    })
+  }
+}
+
+export const syncAdminStats = async (req, res) => {
+  try {
+    if (!verifyInternalKey(req)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized internal request',
+      })
+    }
+
+    const reconcileAll = Boolean(
+      req.body?.reconcileAll || req.query?.reconcileAll === 'true'
+    )
+    const result = await runStatsMaintenance({ reconcileAll })
+    res.status(200).json({
+      success: true,
+      ...result,
+    })
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to sync stats',
     })
   }
 }
