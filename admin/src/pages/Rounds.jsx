@@ -27,11 +27,15 @@ import {
 const RESULT_OPTIONS = ['', 'WIN', 'LOSS', 'DRAW', 'REFUND', 'FAILED']
 const GAME_TYPE_OPTIONS = [
   '',
+  'bet',
+  'win',
   'spin',
   'freespin',
   'bonus',
   'gamble',
   'gamble_collect',
+  'tip',
+  'commission',
   'refund',
 ]
 

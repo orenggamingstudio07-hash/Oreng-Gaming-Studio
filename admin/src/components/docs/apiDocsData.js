@@ -745,7 +745,7 @@ Api-Key: PRIVATE_API_KEY
             name: 'game_type',
             type: 'String',
             description:
-              'Type of transaction, can be: spin, freespin, bonus, gamble, gamble_collect, refund',
+              'Type of transaction, can be: bet, win, spin, freespin, bonus, gamble, gamble_collect, tip, commission, refund',
           },
           {
             name: 'tranid',
@@ -938,7 +938,7 @@ const session = {
           {
             name: 'Credit Transfer (2052)',
             endpoint: `POST ${OPERATIONS_BASE_URL}/api/v1/wallet/credit-transfer`,
-            description: 'For every bet, win, freespin, bonus, gamble, gamble_collect, or refund.',
+            description: 'For every bet, win, freespin, bonus, gamble, gamble_collect, tip, commission, or refund.',
           },
         ],
       },
@@ -973,11 +973,15 @@ X-Internal-Key: INTERNAL_SERVICE_KEY
           { key: 'description', label: 'Usage' },
         ],
         rows: [
+          { name: 'bet', type: '1', description: 'Round wager or match entry-fee debit (bet: > 0, win: 0).' },
+          { name: 'win', type: '1', description: 'Round payout or match win settlement (bet: 0, win: >= 0).' },
           { name: 'spin', type: '1', description: 'Standard paid spin or round bet / win settlement.' },
           { name: 'freespin', type: '1', description: 'Free spin round (bet: 0, win: >= 0).' },
           { name: 'bonus', type: '1', description: 'Bonus game or feature payout (bet: 0, win: >= 0).' },
           { name: 'gamble', type: '1', description: 'Gamble / double-up wager step.' },
           { name: 'gamble_collect', type: '1', description: 'Collecting gamble winnings (bet: 0, win: > 0).' },
+          { name: 'tip', type: '1', description: 'Player tip / dealer gratuity (bet: > 0, win: 0).' },
+          { name: 'commission', type: '1', description: 'Table game rake or commission deduction (bet: > 0, win: 0).' },
           { name: 'refund', type: '2', description: 'Reversing a bet for an aborted/crashed round.' },
         ],
       },

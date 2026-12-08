@@ -733,7 +733,7 @@ Api-Key: PRIVATE_API_KEY
             name: 'game_type',
             type: 'String',
             description:
-              'Type of transaction, can be: spin, freespin, bonus, gamble, gamble_collect, refund',
+              'Type of transaction, can be: bet, win, spin, freespin, bonus, gamble, gamble_collect, tip, commission, refund',
           },
           {
             name: 'tranid',

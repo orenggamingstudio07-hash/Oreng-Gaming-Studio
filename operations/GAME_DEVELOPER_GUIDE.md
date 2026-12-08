@@ -157,7 +157,7 @@ X-Internal-Key: <INTERNAL_SERVICE_KEY>
 | `gid` | Int / String | Optional | Defaults to `session.gid` captured at launch |
 | `bet` | Float (`>= 0`) | Yes | Wager amount to deduct (`0` for win-only / freespin / bonus payouts) |
 | `win` | Float (`>= 0`) | Yes | Payout amount to credit (`0` for losing spin or initial debit leg) |
-| `game_type` | String | Yes | One of: `spin`, `freespin`, `bonus`, `gamble`, `gamble_collect`, `refund` |
+| `game_type` | String | Yes | One of: `bet`, `win`, `spin`, `freespin`, `bonus`, `gamble`, `gamble_collect`, `tip`, `commission`, `refund` |
 | `tranid` | String | Yes | Globally unique transaction ID; reuse the **exact same `tranid`** on retries |
 | `ttype` | Int | Optional | `1` = normal play (default), `2` = refund (auto-defaulted to `2` when `game_type === "refund"`) |
 | `roundid` | String | Recommended | Shared across every transfer belonging to the same game round |
@@ -206,6 +206,8 @@ sequenceDiagram
 
 | Scenario | `bet` | `win` | `game_type` | `ttype` |
 | --- | --- | --- | --- | --- |
+| Match / table wager debit | `> 0` | `0` | `"bet"` | `1` |
+| Match / table win settlement | `0` | `> 0` | `"win"` | `1` |
 | Normal paid spin (loss) | `> 0` | `0` | `"spin"` | `1` |
 | Normal paid spin (win, atomic) | `> 0` | `> 0` | `"spin"` | `1` |
 | Two-step round settlement (win) | `0` | `> 0` | `"spin"` | `1` |
@@ -213,6 +215,8 @@ sequenceDiagram
 | Bonus feature payout | `0` | `>= 0` | `"bonus"` | `1` |
 | Gamble / double-up attempt | `>= 0` | `>= 0` | `"gamble"` | `1` |
 | Collecting gamble winnings | `0` | `> 0` | `"gamble_collect"` | `1` |
+| Player tip / dealer gratuity | `> 0` | `0` | `"tip"` | `1` |
+| Table game rake / commission | `> 0` | `0` | `"commission"` | `1` |
 | Cancelling / rolling back a bet | `<original_bet>` | `0` | `"refund"` | `2` |
 
 ---

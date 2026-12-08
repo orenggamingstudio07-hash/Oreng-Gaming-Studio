@@ -340,7 +340,7 @@ sequenceDiagram
 
 **Step by step:**
 1. Game server calls `POST /api/v1/wallet/credit-transfer` with `{ token, bet, win, gid, game_type, tranid, ttype?, roundid?, partner_code?, user_id? }`.
-2. Validates `bet >= 0`, `win >= 0`, `game_type` (`spin`, `freespin`, `bonus`, `gamble`, `gamble_collect`, `refund`), `tranid`, and `ttype` (`1` normal play or `2` refund).
+2. Validates `bet >= 0`, `win >= 0`, `game_type` (`bet`, `win`, `spin`, `freespin`, `bonus`, `gamble`, `gamble_collect`, `tip`, `commission`, `refund`), `tranid`, and `ttype` (`1` normal play or `2` refund).
 3. Looks up `PlayerSession` by `token` (or latest session by `{ partner_code, user_id }` for late settlements).
 4. **Late prize/refund support:** Allows `win > 0`, `ttype === 2`, or `game_type === 'refund'` even on `closed` or `expired` sessions (e.g., Lottery / Virtual Sports prize delivery), while rejecting new debit-only plays on closed/expired sessions.
 5. Sends `POST <callback_url>` with `Api-Key: <private_api_key>` and `{ opType: 2052, token, user_id, bet, win, gid, game_type, tranid, ttype, roundid?, extsess? }`.

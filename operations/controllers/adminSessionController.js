@@ -706,8 +706,12 @@ export const getAdminRounds = async (req, res) => {
           ? String(data.roundid).trim()
           : null
 
+      const partnerForRound =
+        data.partner_code || sess?.partner_code || ''
+      const playerForRound =
+        sess?.user_id || data.user_id || String(ev.session_id)
       const roundKey = rawRoundId
-        ? `${ev.session_id}:${rawRoundId}`
+        ? `${partnerForRound}:${playerForRound}:${rawRoundId}`
         : `${ev.session_id}:tran:${data.tranid || ev._id}`
 
       if (!roundsMap.has(roundKey)) {

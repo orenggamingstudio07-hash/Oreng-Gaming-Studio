@@ -44,11 +44,15 @@ export const OP_TYPE_BALANCE = 2051
 export const OP_TYPE_CREDIT_TRANSFER = 2052
 
 export const ALLOWED_GAME_TYPES = new Set([
+  'bet',
+  'win',
   'spin',
   'freespin',
   'bonus',
   'gamble',
   'gamble_collect',
+  'tip',
+  'commission',
   'refund',
 ])
 

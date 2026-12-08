@@ -142,6 +142,43 @@ export const getUserBalance = async (req, res) => {
   }
 }
 
+const resolvePriorRoundDebitedBet = async ({ session, roundid, tranid }) => {
+  if (!roundid) return 0
+
+  const playerFilter = session.user_id
+    ? {
+        $or: [
+          { session_id: session._id },
+          { 'event_data.user_id': session.user_id },
+        ],
+      }
+    : { session_id: session._id }
+
+  const priorEvents = await SessionEvent.find({
+    event_type: 'callback_received',
+    'event_data.opType': OP_TYPE_CREDIT_TRANSFER,
+    'event_data.status': true,
+    'event_data.partner_code': session.partner_code,
+    'event_data.roundid': roundid,
+    'event_data.tranid': { $ne: tranid },
+    ...playerFilter,
+  })
+    .select('event_data.bet event_data.ttype event_data.game_type')
+    .lean()
+
+  let netDebited = 0
+  for (const ev of priorEvents) {
+    const data = ev.event_data || {}
+    const evBet = Number(data.bet || 0)
+    const evTtype = Number(data.ttype || 1)
+    const evGameType = String(data.game_type || '').toLowerCase()
+    const evIsRefund = evTtype === 2 || evGameType === 'refund'
+    netDebited += evIsRefund ? -evBet : evBet
+  }
+
+  return Math.max(0, netDebited)
+}
+
 export const creditTransfer = async (req, res) => {
   try {
     if (!verifyInternalKey(req)) {
@@ -183,7 +220,7 @@ export const creditTransfer = async (req, res) => {
       return sendError(
         res,
         400,
-        'ERR-0005: game_type must be one of spin, freespin, bonus, gamble, gamble_collect, refund.'
+        `ERR-0005: game_type must be one of ${Array.from(ALLOWED_GAME_TYPES).join(', ')}.`
       )
     }
 
@@ -280,10 +317,30 @@ export const creditTransfer = async (req, res) => {
       return sendError(res, 403, 'ERR-0002: Operator account is not active.')
     }
 
+    // Two-step rounds (e.g. multiplayer room fee at start, winner credit at end under the same roundid)
+    // may re-send the original stake in `bet` alongside `win > 0`. Deduct only any un-debited delta so
+    // the operator wallet is never charged `bet` twice and win-only settlement does not emit both bet+win.
+    const isRefund = ttype === 2 || game_type === 'refund'
+    let effectiveBet = bet
+    let priorRoundDebitedBet = 0
+    let betDeduplicatedFromRound = false
+
+    if (!isRefund && roundid && bet > 0 && win > 0) {
+      priorRoundDebitedBet = await resolvePriorRoundDebitedBet({
+        session,
+        roundid,
+        tranid,
+      })
+      if (priorRoundDebitedBet > 0) {
+        effectiveBet = Math.max(0, Math.round((bet - priorRoundDebitedBet) * 1e6) / 1e6)
+        betDeduplicatedFromRound = effectiveBet !== bet
+      }
+    }
+
     const result = await requestOperatorCreditTransfer({
       session,
       operator,
-      bet,
+      bet: effectiveBet,
       win,
       gid: rawGid,
       game_type,
@@ -307,7 +364,13 @@ export const creditTransfer = async (req, res) => {
         game_name: session.metadata?.game_name || null,
         callback_url: session.callback_url,
         gid: rawGid,
-        bet,
+        bet: effectiveBet,
+        ...(betDeduplicatedFromRound
+          ? {
+              reported_bet: bet,
+              prior_round_debited_bet: priorRoundDebitedBet,
+            }
+          : {}),
         win,
         game_type,
         tranid,
@@ -328,7 +391,7 @@ export const creditTransfer = async (req, res) => {
     await recordCreditTransfer({
       session,
       gid: rawGid,
-      bet,
+      bet: effectiveBet,
       win,
       game_type,
       ttype,
