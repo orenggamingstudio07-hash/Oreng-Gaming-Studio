@@ -11,6 +11,7 @@ import {
   CreditCard,
   FileText,
   Gamepad2,
+  KeyRound,
   Layers,
   LayoutDashboard,
   Radio,
@@ -79,6 +80,7 @@ const navItems = [
     icon: Settings,
     children: [
       { label: 'Admin Users', icon: Shield, to: '/admin-users' },
+      { label: 'MFA & Security', icon: KeyRound, to: '/mfa-settings' },
       { label: 'Platform Settings', icon: SlidersHorizontal, to: '/platform-settings' },
     ],
   },

@@ -27,6 +27,7 @@ import Analytics from './pages/Analytics'
 import ApiLogs from './pages/ApiLogs'
 import ApiDocumentation from './pages/ApiDocumentation'
 import AdminUsers from './pages/AdminUsers'
+import MfaSettings from './pages/MfaSettings'
 import PlatformSettings from './pages/PlatformSettings'
 
 function App() {
@@ -62,6 +63,7 @@ function App() {
             <Route path="/api-docs" element={<ApiDocumentation />} />
             <Route path="/api-docs/:slug" element={<ApiDocumentation />} />
             <Route path="/admin-users" element={<AdminUsers />} />
+            <Route path="/mfa-settings" element={<MfaSettings />} />
             <Route path="/platform-settings" element={<PlatformSettings />} />
           </Route>
         </Route>

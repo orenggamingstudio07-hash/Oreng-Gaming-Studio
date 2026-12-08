@@ -18,6 +18,21 @@ api.interceptors.request.use((config) => {
 export const loginAdmin = (email, password) =>
   api.post('/login', { email, password })
 
+export const verifyMfaLogin = (data) => api.post('/mfa/login/verify', data)
+
+export const getMfaStatus = () => api.get('/mfa/status')
+
+export const setupMfa = () => api.post('/mfa/setup')
+
+export const cancelMfaSetup = () => api.delete('/mfa/setup')
+
+export const verifyMfaSetup = (code) => api.post('/mfa/verify', { code })
+
+export const regenerateMfaRecoveryCodes = (code) =>
+  api.post('/mfa/recovery-codes', { code })
+
+export const disableMfa = (data) => api.post('/mfa/disable', data)
+
 export const getDashboardStats = () => api.get('/dashboard/stats')
 
 export const getPlayers = (params) => api.get('/players', { params })

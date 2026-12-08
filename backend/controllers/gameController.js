@@ -31,6 +31,21 @@ export const getGames = async (req, res) => {
     const filter = {}
     if (req.query.status) filter.status = req.query.status
     if (req.query.category) filter.category = req.query.category
+    if (req.query.isFeatured === 'true') filter.isFeatured = true
+    if (req.query.isFeatured === 'false') filter.isFeatured = false
+
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : ''
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const regex = new RegExp(escaped, 'i')
+      filter.$or = [
+        { name: regex },
+        { code: regex },
+        { slug: regex },
+        { category: regex },
+        { tags: regex },
+      ]
+    }
 
     const games = await Game.find(filter).sort({ sortOrder: 1, createdAt: -1 })
     res.status(200).json({

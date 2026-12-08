@@ -18,6 +18,22 @@ const adminSchema = new mongoose.Schema({
         type: String,
         required: true,
         select: false
+    },
+    mfaEnabled: {
+        type: Boolean,
+        default: false
+    },
+    mfaSecretEncrypted: {
+        type: String,
+        default: null
+    },
+    mfaPendingSecretEncrypted: {
+        type: String,
+        default: null
+    },
+    mfaRecoveryCodes: {
+        type: [String],
+        default: []
     }
 }, {
     timestamps: true

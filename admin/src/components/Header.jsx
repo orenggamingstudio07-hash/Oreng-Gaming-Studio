@@ -24,6 +24,7 @@ const pageTitles = {
   '/api-logs': 'API Logs',
   '/api-docs': 'Operator API Docs',
   '/admin-users': 'Admin Users',
+  '/mfa-settings': 'MFA & Security',
   '/platform-settings': 'Platform Settings',
 }
 
