@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Pencil, Plus, Radio, RotateCcw, Search, Trash2, X } from 'lucide-react'
+import { Monitor, Pencil, Plus, Radio, RotateCcw, Search, Trash2, X } from 'lucide-react'
 import { deleteGame, getGames } from '../api/axios'
 import ConfirmDialog from '../components/ConfirmDialog'
 import DataTable from '../components/DataTable'
@@ -206,6 +206,13 @@ function Games() {
           className="flex items-center justify-end gap-2"
           onClick={(e) => e.stopPropagation()}
         >
+          <Link
+            to={`/games-admin?gameId=${encodeURIComponent(row._id)}`}
+            title="Open game admin panel"
+            className="p-2 rounded-lg text-sky-600 hover:bg-sky-50 border border-transparent hover:border-sky-200 transition-colors"
+          >
+            <Monitor className="w-4 h-4" />
+          </Link>
           <Link
             to={`/sessions?gameCode=${encodeURIComponent(row.code)}`}
             title="View sessions"

@@ -20,6 +20,18 @@ body {
   min-height: 100vh;
 }
 
+/* Native modal dialog backdrop & scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(15 23 42 / 0.55);
+  backdrop-filter: blur(2px);
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

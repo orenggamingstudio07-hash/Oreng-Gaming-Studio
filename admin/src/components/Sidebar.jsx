@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import {
+  AppWindow,
   BadgeDollarSign,
   BarChart3,
   BookOpen,
@@ -40,6 +41,7 @@ const navItems = [
     children: [
       { label: 'Operators', icon: Building2, to: '/operators' },
       { label: 'Games', icon: Gamepad2, to: '/games' },
+      { label: 'Game Admins', icon: AppWindow, to: '/games-admin' },
       { label: 'Sessions', icon: Radio, to: '/sessions' },
       { label: 'Session Stats', icon: BarChart3, to: '/sessions/stats' },
       { label: 'Rounds', icon: RotateCcw, to: '/rounds' },

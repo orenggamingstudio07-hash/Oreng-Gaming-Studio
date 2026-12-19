@@ -57,6 +57,23 @@ export const getApiLogs = () => api.get('/api-logs')
 
 export const getGames = (params) => api.get('/games', { params })
 
+export const getGamesAdmins = (params) => api.get('/games-admin', { params })
+
+export const getGamesAdminById = (id) => api.get(`/games-admin/${id}`)
+
+export const getGamesAdminByGame = (gameId) =>
+  api.get(`/games-admin/by-game/${encodeURIComponent(gameId)}`)
+
+export const getGamesAdminCredentials = (id) => api.get(`/games-admin/${id}/credentials`)
+
+export const launchGamesAdmin = (id) => api.post(`/games-admin/${id}/launch`)
+
+export const createGamesAdmin = (data) => api.post('/games-admin', data)
+
+export const updateGamesAdmin = (id, data) => api.put(`/games-admin/${id}`, data)
+
+export const deleteGamesAdmin = (id) => api.delete(`/games-admin/${id}`)
+
 export const createGame = (data) => api.post('/games', data)
 
 export const getGameById = (id) => api.get(`/games/${id}`)

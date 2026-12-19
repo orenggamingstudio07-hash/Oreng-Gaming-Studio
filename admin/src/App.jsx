@@ -7,6 +7,7 @@ import Operators from './pages/Operators'
 import AddOperator from './pages/AddOperator'
 import EditOperator from './pages/EditOperator'
 import Games from './pages/Games'
+import GameAdmins from './pages/GameAdmins'
 import AddGame from './pages/AddGame'
 import GameDetails from './pages/GameDetails'
 import EditGame from './pages/EditGame'
@@ -42,6 +43,7 @@ function App() {
             <Route path="/operators/add" element={<AddOperator />} />
             <Route path="/operators/:id/edit" element={<EditOperator />} />
             <Route path="/games" element={<Games />} />
+            <Route path="/games-admin" element={<GameAdmins />} />
             <Route path="/games/add" element={<AddGame />} />
             <Route path="/games/:id/edit" element={<EditGame />} />
             <Route path="/games/:id" element={<GameDetails />} />

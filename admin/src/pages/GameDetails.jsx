@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, ExternalLink, Radio } from 'lucide-react'
+import { ArrowLeft, ExternalLink, Monitor, Radio } from 'lucide-react'
 import { getGameById } from '../api/axios'
 import GameImage from '../components/GameImage'
 import LoadingSpinner from '../components/LoadingSpinner'
@@ -87,6 +87,13 @@ function GameDetails() {
                 >
                   <Radio className="w-3.5 h-3.5" />
                   View Sessions
+                </Link>
+                <Link
+                  to={`/games-admin?gameId=${encodeURIComponent(game._id)}`}
+                  className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium hover:bg-indigo-100 transition-colors"
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  Open Admin Panel
                 </Link>
                 {game.isFeatured && (
                   <span className="text-xs px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-medium">

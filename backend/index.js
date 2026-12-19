@@ -5,6 +5,7 @@ import connectDB from './config/db.js'
 import reportRouter from './routes/reportRoute.js'
 import adminRouter from './routes/adminRoute.js'
 import gameRouter from './routes/gameRoute.js'
+import gamesAdminRouter from './routes/gamesAdminRoute.js'
 import mfaRouter from './routes/mfaRoute.js'
 import operatorRouter from './routes/operatorRoute.js'
 import sessionRouter from './routes/sessionRoute.js'
@@ -28,6 +29,7 @@ app.get('/', (req, res) => {
   res.send('Hello World')
 })
 
+app.use('/api/v1/games-admin', gamesAdminRouter)
 app.use('/api/v1/games', gameRouter)
 app.use('/api/v1/operators', operatorRouter)
 app.use('/api/v1/sessions', sessionRouter)

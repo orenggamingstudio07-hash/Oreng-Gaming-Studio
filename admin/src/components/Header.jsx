@@ -7,6 +7,7 @@ const pageTitles = {
   '/operators': 'Operators',
   '/operators/add': 'Add Operator',
   '/games': 'Games',
+  '/games-admin': 'Game Admins',
   '/games/add': 'Add Game',
   '/sessions': 'Sessions',
   '/sessions/stats': 'Session Stats',
