@@ -17,6 +17,7 @@ import SessionStats from './pages/SessionStats'
 import SessionRoundEvents from './pages/SessionRoundEvents'
 import Rounds from './pages/Rounds'
 import Players from './pages/Players'
+import PlayerHistory from './pages/PlayerHistory'
 import Transactions from './pages/Transactions'
 import Wallet from './pages/Wallet'
 import Revenue from './pages/Revenue'
@@ -53,6 +54,8 @@ function App() {
             <Route path="/sessions/:sessionId" element={<SessionDetails />} />
             <Route path="/rounds" element={<Rounds />} />
             <Route path="/players" element={<Players />} />
+            <Route path="/players/:playerKey" element={<PlayerHistory />} />
+            <Route path="/player-history" element={<PlayerHistory />} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/wallet" element={<Wallet />} />
             <Route path="/revenue" element={<Revenue />} />

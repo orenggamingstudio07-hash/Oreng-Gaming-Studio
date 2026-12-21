@@ -14,6 +14,7 @@ const pageTitles = {
   '/sessions/round-events': 'Round Events',
   '/rounds': 'Rounds',
   '/players': 'Players',
+  '/player-history': 'Player History',
   '/transactions': 'Transactions',
   '/wallet': 'Wallet',
   '/revenue': 'GGR Revenue',
@@ -43,7 +44,9 @@ function Header({ onMenuClick }) {
         ? 'Operator API Docs'
         : pathname.startsWith('/sessions/')
           ? 'Session Details'
-          : pathname.startsWith('/games/') && pathname !== '/games/add'
+          : pathname.startsWith('/players/')
+            ? 'Player History'
+            : pathname.startsWith('/games/') && pathname !== '/games/add'
             ? 'Game Details'
             : 'Dashboard')
 

@@ -3,6 +3,7 @@ import {
   getAnalytics,
   getApiLogs,
   getDashboardStats,
+  getPlayerHistory,
   getPlayers,
   getRevenue,
   getSettlementHistory,
@@ -16,6 +17,7 @@ const reportRouter = express.Router()
 
 reportRouter.get('/dashboard/stats', getDashboardStats)
 reportRouter.get('/players', getPlayers)
+reportRouter.get('/players/history', getPlayerHistory)
 reportRouter.get('/transactions', getTransactions)
 reportRouter.get('/wallet', getWallet)
 reportRouter.get('/revenue', getRevenue)

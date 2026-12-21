@@ -1,5 +1,6 @@
 import express from 'express'
 import {
+  getAdminPlayerHistory,
   getAdminPlayers,
   getAdminRevenue,
   getAdminRoundEvents,
@@ -16,6 +17,7 @@ const adminSessionRouter = express.Router()
 adminSessionRouter.post('/maintenance/sync', syncAdminStats)
 adminSessionRouter.get('/track', trackAdminSession)
 adminSessionRouter.get('/players', getAdminPlayers)
+adminSessionRouter.get('/players/history', getAdminPlayerHistory)
 adminSessionRouter.get('/rounds', getAdminRounds)
 adminSessionRouter.get('/revenue', getAdminRevenue)
 adminSessionRouter.get('/stats', getAdminSessionStats)

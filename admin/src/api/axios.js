@@ -37,6 +37,8 @@ export const getDashboardStats = () => api.get('/dashboard/stats')
 
 export const getPlayers = (params) => api.get('/players', { params })
 
+export const getPlayerHistory = (params) => api.get('/players/history', { params })
+
 export const getTransactions = () => api.get('/transactions')
 
 export const getWallet = () => api.get('/wallet')

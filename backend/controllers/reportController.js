@@ -2,6 +2,7 @@ import Game from '../model/games.js'
 import Operator from '../model/operator.js'
 import Settlement from '../model/settlement.js'
 import {
+  getPlayerHistoryFromOperations,
   getPlayersFromOperations,
   getRevenueFromOperations,
   getSessionStats as fetchOperationsStats,
@@ -144,6 +145,134 @@ export const getPlayers = async (req, res) => {
       success: true,
       count: players.length,
       players,
+    })
+  } catch (error) {
+    const status = error.response?.status || 500
+    const message = error.response?.data?.message || error.message
+    res.status(status).json({
+      success: false,
+      message,
+    })
+  }
+}
+
+export const getPlayerHistory = async (req, res) => {
+  try {
+    const params = {}
+    for (const key of [
+      'playerKey',
+      'playerId',
+      'operatorId',
+      'gameCode',
+      'result',
+      'gameType',
+      'from',
+      'to',
+      'page',
+      'limit',
+    ]) {
+      if (req.query[key] !== undefined && req.query[key] !== '') {
+        params[key] = req.query[key]
+      }
+    }
+
+    if (!params.playerKey && !params.playerId) {
+      return res.status(400).json({
+        success: false,
+        message: 'playerKey or playerId query parameter is required',
+      })
+    }
+
+    const [{ data }, operators, games] = await Promise.all([
+      getPlayerHistoryFromOperations(params),
+      Operator.find().select('partner_code operator_name').lean(),
+      Game.find()
+        .select('name code slug thumbnail category metadata')
+        .lean(),
+    ])
+
+    const operatorNameMap = new Map(
+      operators.map((op) => [op.partner_code, op.operator_name])
+    )
+
+    const gameInfoMap = new Map()
+    for (const game of games) {
+      const entry = {
+        gameId: String(game._id),
+        name: game.name,
+        code: game.code,
+        thumbnail: game.thumbnail || '',
+        category: game.category || 'OTHER',
+      }
+      if (game.code) gameInfoMap.set(String(game.code).trim().toUpperCase(), entry)
+      if (game.slug) gameInfoMap.set(String(game.slug).trim().toUpperCase(), entry)
+      if (game.metadata?.gid !== undefined && game.metadata?.gid !== null) {
+        gameInfoMap.set(String(game.metadata.gid).trim().toUpperCase(), entry)
+      }
+    }
+
+    const resolveGameInfo = (codeOrGid, fallbackName = null) => {
+      const upper = String(codeOrGid || '').trim().toUpperCase()
+      const matched = upper ? gameInfoMap.get(upper) : null
+      if (matched) return matched
+      return {
+        gameId: null,
+        name: fallbackName || codeOrGid || 'Unknown Game',
+        code: codeOrGid || '—',
+        thumbnail: '',
+        category: 'OTHER',
+      }
+    }
+
+    const rawPlayer = data?.player || {}
+    const player = {
+      ...rawPlayer,
+      operatorName:
+        operatorNameMap.get(rawPlayer.operator) || rawPlayer.operator || '—',
+      operatorDetails: (rawPlayer.operators || []).map((code) => ({
+        code,
+        name: operatorNameMap.get(code) || code,
+      })),
+    }
+
+    const byGame = (data?.byGame || []).map((item) => {
+      const info =
+        resolveGameInfo(item.gameCode) ||
+        resolveGameInfo(item.gid)
+      return {
+        ...item,
+        gameId: info.gameId,
+        gameName: info.name,
+        thumbnail: info.thumbnail,
+        category: info.category,
+      }
+    })
+
+    const rounds = (data?.rounds || []).map((round) => {
+      const info = resolveGameInfo(round.gameCode, round.gameName)
+      return {
+        ...round,
+        gameId: info.gameId,
+        gameName: info.name || round.gameName || round.gameCode,
+        operatorName:
+          operatorNameMap.get(round.operatorId) || round.operatorId || '—',
+      }
+    })
+
+    res.status(200).json({
+      success: true,
+      player,
+      overall: data?.overall || {},
+      byGame,
+      byDay: data?.byDay || [],
+      rounds,
+      roundSummary: data?.roundSummary || {},
+      pagination: data?.pagination || {
+        page: 1,
+        limit: 20,
+        total: 0,
+        totalPages: 1,
+      },
     })
   } catch (error) {
     const status = error.response?.status || 500

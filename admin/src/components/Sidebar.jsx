@@ -12,6 +12,7 @@ import {
   CreditCard,
   FileText,
   Gamepad2,
+  History,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -47,6 +48,7 @@ const navItems = [
       { label: 'Rounds', icon: RotateCcw, to: '/rounds' },
       { label: 'Round Events', icon: FileText, to: '/sessions/round-events' },
       { label: 'Players', icon: Users, to: '/players' },
+      { label: 'Player History', icon: History, to: '/player-history' },
     ],
   },
   {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { ExternalLink, Search } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { ExternalLink, History, Search } from 'lucide-react'
 import { getOperators, getPlayers } from '../api/axios'
 import { formatCurrency } from '../api/sessions'
 import DataTable from '../components/DataTable'
@@ -9,6 +9,7 @@ import PageHeader from '../components/PageHeader'
 import StatusBadge from '../components/StatusBadge'
 
 function Players() {
+  const navigate = useNavigate()
   const [players, setPlayers] = useState([])
   const [operators, setOperators] = useState([])
   const [operatorId, setOperatorId] = useState('')
@@ -85,6 +86,20 @@ function Players() {
       ),
     },
     {
+      key: 'betsWins',
+      label: 'Total Bet / Win',
+      render: (row) => (
+        <div className="text-xs tabular-nums">
+          <p className="font-medium text-slate-900">
+            Bet: {formatCurrency(row.totalBet ?? 0, row.currency || 'INR')}
+          </p>
+          <p className="text-emerald-700 font-medium">
+            Win: {formatCurrency(row.totalPayout ?? 0, row.currency || 'INR')}
+          </p>
+        </div>
+      ),
+    },
+    {
       key: 'balance',
       label: 'Last Balance',
       render: (row) =>
@@ -111,21 +126,32 @@ function Players() {
     },
     {
       key: 'actions',
-      label: 'Sessions',
+      label: 'Actions',
       className: 'text-right',
-      render: (row) =>
-        row.lastSessionId ? (
+      render: (row) => (
+        <div
+          className="flex items-center justify-end gap-2"
+          onClick={(e) => e.stopPropagation()}
+        >
           <Link
-            to={`/sessions/${row.lastSessionId}`}
-            title="View latest session"
-            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"
+            to={`/player-history?playerKey=${encodeURIComponent(row.playerKey || row.id)}&operatorId=${encodeURIComponent(row.operator || '')}`}
+            title="View bets & winning history"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-xs font-medium transition-colors"
           >
-            Latest
-            <ExternalLink className="w-3.5 h-3.5" />
+            <History className="w-3.5 h-3.5" />
+            History
           </Link>
-        ) : (
-          '—'
-        ),
+          {row.lastSessionId && (
+            <Link
+              to={`/sessions/${row.lastSessionId}`}
+              title="View latest session"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-indigo-700 p-1.5 rounded-lg hover:bg-slate-100"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+          )}
+        </div>
+      ),
     },
   ]
 
@@ -183,6 +209,11 @@ function Players() {
           columns={columns}
           data={players}
           emptyMessage="No players registered yet."
+          onRowClick={(row) =>
+            navigate(
+              `/player-history?playerKey=${encodeURIComponent(row.playerKey || row.id)}&operatorId=${encodeURIComponent(row.operator || '')}`
+            )
+          }
         />
       )}
     </>

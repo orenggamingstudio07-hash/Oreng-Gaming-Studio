@@ -599,6 +599,8 @@ export const getAdminPlayers = async (req, res) => {
 
       return {
         id: p.user_id || p.username || p.player_key,
+        playerKey: p.player_key,
+        userId: p.user_id || null,
         name: p.username || p.user_id || '—',
         operator: p.partner_code,
         game: lastGame,
@@ -610,6 +612,7 @@ export const getAdminPlayers = async (req, res) => {
         totalRounds: Number(p.total_rounds || 0),
         totalBet: round2(p.total_bet),
         totalPayout: round2(p.total_payout),
+        netProfit: round2(Number(p.total_payout || 0) - Number(p.total_bet || 0)),
         status:
           Number(p.active_sessions || 0) > 0
             ? 'active'
@@ -633,6 +636,620 @@ export const getAdminPlayers = async (req, res) => {
   }
 }
 
+const queryGroupedRounds = async ({
+  operatorId,
+  operatorIds,
+  gameCode,
+  playerSessionIds,
+  playerIdentityValues,
+  from,
+  to,
+  q = '',
+  resultFilter = '',
+  gameTypeFilter = '',
+  page = 1,
+  limit = 20,
+}) => {
+  const andClauses = []
+  const eventFilter = {
+    event_type: 'callback_received',
+    'event_data.opType': 2052,
+    ...buildDateRangeFilter(from, to, 'created_at'),
+  }
+
+  if (operatorId) {
+    eventFilter['event_data.partner_code'] = String(operatorId)
+      .trim()
+      .toUpperCase()
+  } else if (Array.isArray(operatorIds) && operatorIds.length > 0) {
+    eventFilter['event_data.partner_code'] = { $in: operatorIds }
+  }
+
+  if (gameCode) {
+    const escaped = escapeRegex(String(gameCode).trim())
+    const regex = new RegExp(`^${escaped}$`, 'i')
+    const matchingSessions = await PlayerSession.find({
+      $or: [{ gid: regex }, { 'metadata.game_code': regex }],
+    })
+      .select('_id')
+      .lean()
+    const sessionIds = matchingSessions.map((s) => s._id)
+    andClauses.push({
+      $or: [
+        { 'event_data.gid': regex },
+        { 'event_data.game_code': regex },
+        ...(sessionIds.length ? [{ session_id: { $in: sessionIds } }] : []),
+      ],
+    })
+  }
+
+  if (
+    (Array.isArray(playerSessionIds) && playerSessionIds.length > 0) ||
+    (Array.isArray(playerIdentityValues) && playerIdentityValues.length > 0)
+  ) {
+    const playerOr = []
+    if (Array.isArray(playerSessionIds) && playerSessionIds.length > 0) {
+      playerOr.push({ session_id: { $in: playerSessionIds } })
+    }
+    if (Array.isArray(playerIdentityValues) && playerIdentityValues.length > 0) {
+      playerOr.push(
+        { 'event_data.user_id': { $in: playerIdentityValues } },
+        { 'event_data.username': { $in: playerIdentityValues } }
+      )
+    }
+    if (playerOr.length > 0) {
+      andClauses.push({ $or: playerOr })
+    }
+  }
+
+  if (andClauses.length > 0) {
+    eventFilter.$and = andClauses
+  }
+
+  const rawEvents = await SessionEvent.find(eventFilter)
+    .sort({ created_at: -1 })
+    .lean()
+
+  const sessionIds = Array.from(
+    new Set(rawEvents.map((e) => String(e.session_id)))
+  )
+  const sessions = sessionIds.length
+    ? await PlayerSession.find({ _id: { $in: sessionIds } })
+        .select('user_id username partner_code gid currency metadata')
+        .lean()
+    : []
+
+  const sessionMap = new Map(sessions.map((s) => [String(s._id), s]))
+  const roundsMap = new Map()
+
+  for (const ev of rawEvents) {
+    const data = ev.event_data || {}
+    const sess = sessionMap.get(String(ev.session_id))
+    const rawRoundId =
+      data.roundid !== undefined &&
+      data.roundid !== null &&
+      String(data.roundid).trim() !== ''
+        ? String(data.roundid).trim()
+        : null
+
+    const partnerForRound =
+      data.partner_code || sess?.partner_code || ''
+    const playerForRound =
+      sess?.user_id || data.user_id || String(ev.session_id)
+    const roundKey = rawRoundId
+      ? `${partnerForRound}:${playerForRound}:${rawRoundId}`
+      : `${ev.session_id}:tran:${data.tranid || ev._id}`
+
+    if (!roundsMap.has(roundKey)) {
+      roundsMap.set(roundKey, {
+        roundKey,
+        roundId: rawRoundId || String(data.tranid || ev._id),
+        hasExplicitRoundId: Boolean(rawRoundId),
+        sessionId: String(ev.session_id),
+        operatorId: data.partner_code || sess?.partner_code || '—',
+        gameCode:
+          sess?.metadata?.game_code ||
+          data.game_code ||
+          sess?.gid ||
+          data.gid ||
+          '—',
+        gameName: sess?.metadata?.game_name || data.game_name || null,
+        gid: data.gid || sess?.gid || null,
+        playerId: sess?.user_id || data.user_id || '—',
+        playerUsername: sess?.username || data.username || '—',
+        currency: sess?.currency || data.currency || 'INR',
+        gameTypesSet: new Set(),
+        betAmount: 0,
+        payout: 0,
+        refundAmount: 0,
+        successCount: 0,
+        failedCount: 0,
+        latestBalance: null,
+        latestBalanceAt: 0,
+        startedAt: ev.created_at,
+        endedAt: ev.created_at,
+        transactions: [],
+      })
+    }
+
+    const round = roundsMap.get(roundKey)
+    const bet = Number(data.bet || 0)
+    const win = Number(data.win || 0)
+    const ttype = Number(data.ttype || 1)
+    const gameType = String(data.game_type || 'spin').toLowerCase()
+    const isOk = data.status === true
+    const isRefund = ttype === 2 || gameType === 'refund'
+
+    round.gameTypesSet.add(gameType)
+
+    if (new Date(ev.created_at) < new Date(round.startedAt)) {
+      round.startedAt = ev.created_at
+    }
+    if (new Date(ev.created_at) > new Date(round.endedAt)) {
+      round.endedAt = ev.created_at
+    }
+
+    if (isOk) {
+      round.successCount += 1
+      if (isRefund) {
+        round.refundAmount += bet
+      } else {
+        round.betAmount += bet
+        round.payout += win
+      }
+      if (typeof data.balance === 'number') {
+        const ts = new Date(ev.created_at).getTime()
+        if (ts >= round.latestBalanceAt) {
+          round.latestBalanceAt = ts
+          round.latestBalance = data.balance
+        }
+      }
+    } else {
+      round.failedCount += 1
+    }
+
+    round.transactions.push({
+      _id: String(ev._id),
+      tranid: data.tranid || String(ev._id),
+      gameType,
+      ttype,
+      bet,
+      win,
+      balance: typeof data.balance === 'number' ? data.balance : null,
+      status: isOk,
+      error: data.error || null,
+      createdAt: ev.created_at,
+      payload: data,
+    })
+  }
+
+  const rounds = Array.from(roundsMap.values())
+    .map((r) => {
+      const effectiveBet = Math.max(0, r.betAmount - r.refundAmount)
+      let result = 'UNKNOWN'
+      if (r.successCount === 0 && r.failedCount > 0) {
+        result = 'FAILED'
+      } else if (r.refundAmount > 0 && effectiveBet === 0 && r.payout === 0) {
+        result = 'REFUND'
+      } else if (r.payout > effectiveBet) {
+        result = 'WIN'
+      } else if (effectiveBet > 0 && r.payout < effectiveBet) {
+        result = 'LOSS'
+      } else if (effectiveBet > 0 && r.payout === effectiveBet) {
+        result = 'DRAW'
+      }
+
+      const transactions = [...r.transactions].sort(
+        (a, b) => new Date(a.createdAt) - new Date(b.createdAt)
+      )
+
+      return {
+        roundKey: r.roundKey,
+        roundId: r.roundId,
+        sessionId: r.sessionId,
+        operatorId: r.operatorId,
+        gameCode: r.gameCode,
+        gameName: r.gameName,
+        gid: r.gid,
+        playerId: r.playerId,
+        playerUsername: r.playerUsername,
+        currency: r.currency,
+        gameTypes: Array.from(r.gameTypesSet),
+        betAmount: Math.round(effectiveBet * 100) / 100,
+        grossBet: Math.round(r.betAmount * 100) / 100,
+        refundAmount: Math.round(r.refundAmount * 100) / 100,
+        payout: Math.round(r.payout * 100) / 100,
+        netAmount: Math.round((r.payout - effectiveBet) * 100) / 100,
+        latestBalance: r.latestBalance,
+        result,
+        hasError: r.failedCount > 0,
+        transactionCount: transactions.length,
+        startedAt: r.startedAt,
+        endedAt: r.endedAt,
+        createdAt: r.endedAt,
+        transactions,
+      }
+    })
+    .filter((r) => {
+      if (resultFilter && r.result !== resultFilter) return false
+      if (gameTypeFilter && !r.gameTypes.includes(gameTypeFilter)) return false
+      if (q) {
+        const haystacks = [
+          r.roundId,
+          r.sessionId,
+          r.playerUsername,
+          r.playerId,
+          r.gameCode,
+          r.gameName,
+          r.operatorId,
+          ...r.transactions.map((t) => t.tranid),
+        ]
+          .filter(Boolean)
+          .map((v) => String(v).toLowerCase())
+
+        if (!haystacks.some((v) => v.includes(q))) return false
+      }
+      return true
+    })
+    .sort((a, b) => new Date(b.endedAt) - new Date(a.endedAt))
+
+  let wins = 0
+  let losses = 0
+  let draws = 0
+  let refunds = 0
+  let failed = 0
+  let totalBet = 0
+  let totalPayout = 0
+
+  for (const r of rounds) {
+    totalBet += r.betAmount
+    totalPayout += r.payout
+    if (r.result === 'WIN') wins += 1
+    else if (r.result === 'LOSS') losses += 1
+    else if (r.result === 'DRAW') draws += 1
+    else if (r.result === 'REFUND') refunds += 1
+    else if (r.result === 'FAILED') failed += 1
+  }
+
+  const total = rounds.length
+  const totalPages = Math.max(1, Math.ceil(total / limit))
+  const paged = rounds.slice((page - 1) * limit, page * limit)
+
+  return {
+    rounds: paged,
+    summary: {
+      totalRounds: total,
+      wins,
+      losses,
+      draws,
+      refunds,
+      failed,
+      totalBet: Math.round(totalBet * 100) / 100,
+      totalPayout: Math.round(totalPayout * 100) / 100,
+      net: Math.round((totalPayout - totalBet) * 100) / 100,
+    },
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages,
+    },
+  }
+}
+
+export const getAdminPlayerHistory = async (req, res) => {
+  try {
+    if (!verifyInternalKey(req)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized internal request',
+      })
+    }
+
+    await ensureStatsReady()
+
+    const identifier = String(
+      req.query.playerKey || req.query.playerId || req.query.q || ''
+    ).trim()
+    if (!identifier) {
+      return res.status(400).json({
+        success: false,
+        message: 'playerKey or playerId query parameter is required',
+      })
+    }
+
+    const operatorId = req.query.operatorId
+      ? String(req.query.operatorId).trim().toUpperCase()
+      : ''
+    const gameCode = req.query.gameCode
+      ? String(req.query.gameCode).trim().toUpperCase()
+      : ''
+    const page = Math.max(1, Number(req.query.page) || 1)
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20))
+    const resultFilter = req.query.result
+      ? String(req.query.result).trim().toUpperCase()
+      : ''
+    const gameTypeFilter = req.query.gameType
+      ? String(req.query.gameType).trim().toLowerCase()
+      : ''
+
+    const playerLookup = {
+      ...(operatorId ? { partner_code: operatorId } : {}),
+      $or: [
+        { player_key: identifier },
+        { user_id: identifier },
+        { username: identifier },
+      ],
+    }
+
+    const playerDocs = await PlayerStats.find(playerLookup)
+      .sort({ last_active_at: -1 })
+      .lean()
+
+    if (playerDocs.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Player not found',
+      })
+    }
+
+    const primaryPlayer = playerDocs[0]
+    const matchedKeys = Array.from(
+      new Set(playerDocs.map((p) => p.player_key).filter(Boolean))
+    )
+    const matchedPartners = Array.from(
+      new Set(playerDocs.map((p) => p.partner_code).filter(Boolean))
+    )
+    const identityValues = Array.from(
+      new Set(
+        playerDocs
+          .flatMap((p) => [p.player_key, p.user_id, p.username])
+          .filter(Boolean)
+      )
+    )
+
+    const dayFilter = buildDayRangeFilter(req.query.from, req.query.to, 'date')
+    const baseDailyMatch = {
+      partner_code: { $in: matchedPartners },
+      player_key: { $in: matchedKeys },
+      ...dayFilter,
+    }
+
+    const matchingSessions = await PlayerSession.find({
+      partner_code: { $in: matchedPartners },
+      $or: [
+        { user_id: { $in: identityValues } },
+        { username: { $in: identityValues } },
+      ],
+    })
+      .select('_id')
+      .lean()
+    const playerSessionIds = matchingSessions.map((s) => s._id)
+
+    const [facetRes, roundsData] = await Promise.all([
+      DailyPlayerStats.aggregate([
+        { $match: baseDailyMatch },
+        {
+          $facet: {
+            overall: [
+              {
+                $group: {
+                  _id: null,
+                  totalSessions: { $sum: '$total_sessions' },
+                  closedSessions: { $sum: '$closed_sessions' },
+                  expiredSessions: { $sum: '$expired_sessions' },
+                  failedSessions: { $sum: '$failed_sessions' },
+                  totalRounds: { $sum: '$total_rounds' },
+                  wins: { $sum: '$wins' },
+                  losses: { $sum: '$losses' },
+                  draws: { $sum: '$draws' },
+                  refundCount: { $sum: '$refund_count' },
+                  grossBet: { $sum: '$gross_bet' },
+                  refundAmount: { $sum: '$refund_amount' },
+                  totalBet: { $sum: '$total_bet' },
+                  totalPayout: { $sum: '$total_payout' },
+                  ggr: { $sum: '$ggr' },
+                },
+              },
+            ],
+            byGame: [
+              { $match: { game_code: { $ne: UNASSIGNED_GAME_CODE } } },
+              {
+                $group: {
+                  _id: '$game_code',
+                  gid: { $max: '$gid' },
+                  totalSessions: { $sum: '$total_sessions' },
+                  totalRounds: { $sum: '$total_rounds' },
+                  wins: { $sum: '$wins' },
+                  losses: { $sum: '$losses' },
+                  draws: { $sum: '$draws' },
+                  refundCount: { $sum: '$refund_count' },
+                  grossBet: { $sum: '$gross_bet' },
+                  refundAmount: { $sum: '$refund_amount' },
+                  totalBet: { $sum: '$total_bet' },
+                  totalPayout: { $sum: '$total_payout' },
+                  ggr: { $sum: '$ggr' },
+                  lastActiveAt: { $max: '$last_active_at' },
+                },
+              },
+              { $sort: { totalBet: -1, totalRounds: -1 } },
+            ],
+            byDay: [
+              {
+                $group: {
+                  _id: '$date',
+                  totalBet: { $sum: '$total_bet' },
+                  totalPayout: { $sum: '$total_payout' },
+                  totalRounds: { $sum: '$total_rounds' },
+                  wins: { $sum: '$wins' },
+                  losses: { $sum: '$losses' },
+                },
+              },
+              { $sort: { _id: 1 } },
+            ],
+          },
+        },
+      ]),
+      queryGroupedRounds({
+        operatorId: operatorId || undefined,
+        operatorIds: operatorId ? undefined : matchedPartners,
+        gameCode: gameCode || undefined,
+        playerSessionIds,
+        playerIdentityValues: identityValues,
+        from: req.query.from,
+        to: req.query.to,
+        resultFilter,
+        gameTypeFilter,
+        page,
+        limit,
+      }),
+    ])
+
+    const facets = facetRes[0] || {}
+    const overallDoc = facets.overall?.[0] || {}
+    const rawByGame = facets.byGame || []
+    const rawByDay = facets.byDay || []
+
+    const hasDateFilter = Boolean(req.query.from || req.query.to)
+    const fallbackBet = hasDateFilter
+      ? 0
+      : playerDocs.reduce((sum, p) => sum + Number(p.total_bet || 0), 0)
+    const fallbackPayout = hasDateFilter
+      ? 0
+      : playerDocs.reduce((sum, p) => sum + Number(p.total_payout || 0), 0)
+    const fallbackRounds = hasDateFilter
+      ? 0
+      : playerDocs.reduce((sum, p) => sum + Number(p.total_rounds || 0), 0)
+    const fallbackSessions = hasDateFilter
+      ? 0
+      : playerDocs.reduce((sum, p) => sum + Number(p.total_sessions || 0), 0)
+
+    const overallBet = round2(overallDoc.totalBet ?? fallbackBet)
+    const overallPayout = round2(overallDoc.totalPayout ?? fallbackPayout)
+    const overallRounds = Number(overallDoc.totalRounds ?? fallbackRounds)
+    const overallWins = Number(overallDoc.wins || 0)
+    const overallLosses = Number(overallDoc.losses || 0)
+    const overallDraws = Number(overallDoc.draws || 0)
+    const activeSessions = playerDocs.reduce(
+      (sum, p) => sum + Number(p.active_sessions || 0),
+      0
+    )
+
+    const byGame = rawByGame.map((g) => {
+      const totalBet = round2(g.totalBet)
+      const totalPayout = round2(g.totalPayout)
+      const totalRounds = Number(g.totalRounds || 0)
+      const wins = Number(g.wins || 0)
+      const losses = Number(g.losses || 0)
+      const draws = Number(g.draws || 0)
+
+      return {
+        gameCode: g._id,
+        gid: g.gid || g._id,
+        totalSessions: Number(g.totalSessions || 0),
+        totalRounds,
+        wins,
+        losses,
+        draws,
+        refundCount: Number(g.refundCount || 0),
+        grossBet: round2(g.grossBet),
+        refundAmount: round2(g.refundAmount),
+        totalBet,
+        totalPayout,
+        netProfit: round2(totalPayout - totalBet),
+        operatorGgr: round2(totalBet - totalPayout),
+        winRate: totalRounds > 0 ? round2((wins / totalRounds) * 100) : 0,
+        payoutRatio: totalBet > 0 ? round2((totalPayout / totalBet) * 100) : 0,
+        betSharePct: overallBet > 0 ? round2((totalBet / overallBet) * 100) : 0,
+        lastActiveAt: g.lastActiveAt || null,
+      }
+    })
+
+    const byDay = rawByDay.map((d) => {
+      const totalBet = round2(d.totalBet)
+      const totalPayout = round2(d.totalPayout)
+      return {
+        date: d._id,
+        label: formatChartDateLabel(d._id),
+        totalBet,
+        totalPayout,
+        netProfit: round2(totalPayout - totalBet),
+        totalRounds: Number(d.totalRounds || 0),
+        wins: Number(d.wins || 0),
+        losses: Number(d.losses || 0),
+      }
+    })
+
+    const oldestJoinedAt = playerDocs.reduce((earliest, doc) => {
+      if (!doc.joined_at) return earliest
+      if (!earliest) return doc.joined_at
+      return new Date(doc.joined_at) < new Date(earliest)
+        ? doc.joined_at
+        : earliest
+    }, null)
+
+    return res.status(200).json({
+      success: true,
+      player: {
+        id: primaryPlayer.user_id || primaryPlayer.username || primaryPlayer.player_key,
+        playerKey: primaryPlayer.player_key,
+        userId: primaryPlayer.user_id || null,
+        username: primaryPlayer.username || primaryPlayer.player_key,
+        operator: primaryPlayer.partner_code,
+        operators: matchedPartners,
+        currency: primaryPlayer.currency || 'INR',
+        hasBalance: Boolean(primaryPlayer.has_balance),
+        balance: primaryPlayer.has_balance
+          ? round2(primaryPlayer.last_balance ?? 0)
+          : 0,
+        lastBalanceAt: primaryPlayer.last_balance_at || null,
+        status:
+          activeSessions > 0 ? 'active' : primaryPlayer.last_status || 'inactive',
+        lastGameName: primaryPlayer.last_game_name || null,
+        lastGameCode: primaryPlayer.last_game_code || primaryPlayer.last_gid || null,
+        lastSessionId: primaryPlayer.last_session_id
+          ? String(primaryPlayer.last_session_id)
+          : null,
+        joinedAt: oldestJoinedAt || primaryPlayer.joined_at,
+        lastActiveAt: primaryPlayer.last_active_at,
+      },
+      overall: {
+        totalSessions: Number(overallDoc.totalSessions ?? fallbackSessions),
+        activeSessions,
+        closedSessions: Number(overallDoc.closedSessions || 0),
+        expiredSessions: Number(overallDoc.expiredSessions || 0),
+        failedSessions: Number(overallDoc.failedSessions || 0),
+        gamesPlayed: byGame.length,
+        totalRounds: overallRounds,
+        wins: overallWins,
+        losses: overallLosses,
+        draws: overallDraws,
+        refundCount: Number(overallDoc.refundCount || 0),
+        grossBet: round2(overallDoc.grossBet ?? overallBet),
+        refundAmount: round2(overallDoc.refundAmount || 0),
+        totalBet: overallBet,
+        totalPayout: overallPayout,
+        netProfit: round2(overallPayout - overallBet),
+        operatorGgr: round2(overallBet - overallPayout),
+        winRate:
+          overallRounds > 0 ? round2((overallWins / overallRounds) * 100) : 0,
+        payoutRatio:
+          overallBet > 0 ? round2((overallPayout / overallBet) * 100) : 0,
+      },
+      byGame,
+      byDay,
+      rounds: roundsData.rounds,
+      roundSummary: roundsData.summary,
+      pagination: roundsData.pagination,
+    })
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to load player history',
+    })
+  }
+}
+
 export const getAdminRounds = async (req, res) => {
   try {
     if (!verifyInternalKey(req)) {
@@ -652,263 +1269,21 @@ export const getAdminRounds = async (req, res) => {
       ? String(req.query.gameType).trim().toLowerCase()
       : ''
 
-    const eventFilter = {
-      event_type: 'callback_received',
-      'event_data.opType': 2052,
-      ...buildDateRangeFilter(req.query.from, req.query.to, 'created_at'),
-    }
-
-    if (req.query.operatorId) {
-      eventFilter['event_data.partner_code'] = String(req.query.operatorId)
-        .trim()
-        .toUpperCase()
-    }
-
-    if (req.query.gameCode) {
-      const escaped = escapeRegex(String(req.query.gameCode).trim())
-      const regex = new RegExp(`^${escaped}$`, 'i')
-      const matchingSessions = await PlayerSession.find({
-        $or: [{ gid: regex }, { 'metadata.game_code': regex }],
-      })
-        .select('_id')
-        .lean()
-      const sessionIds = matchingSessions.map((s) => s._id)
-      eventFilter.$or = [
-        { 'event_data.gid': regex },
-        { 'event_data.game_code': regex },
-        ...(sessionIds.length ? [{ session_id: { $in: sessionIds } }] : []),
-      ]
-    }
-
-    const rawEvents = await SessionEvent.find(eventFilter)
-      .sort({ created_at: -1 })
-      .lean()
-
-    const sessionIds = Array.from(
-      new Set(rawEvents.map((e) => String(e.session_id)))
-    )
-    const sessions = sessionIds.length
-      ? await PlayerSession.find({ _id: { $in: sessionIds } })
-          .select('user_id username partner_code gid currency metadata')
-          .lean()
-      : []
-
-    const sessionMap = new Map(sessions.map((s) => [String(s._id), s]))
-    const roundsMap = new Map()
-
-    for (const ev of rawEvents) {
-      const data = ev.event_data || {}
-      const sess = sessionMap.get(String(ev.session_id))
-      const rawRoundId =
-        data.roundid !== undefined &&
-        data.roundid !== null &&
-        String(data.roundid).trim() !== ''
-          ? String(data.roundid).trim()
-          : null
-
-      const partnerForRound =
-        data.partner_code || sess?.partner_code || ''
-      const playerForRound =
-        sess?.user_id || data.user_id || String(ev.session_id)
-      const roundKey = rawRoundId
-        ? `${partnerForRound}:${playerForRound}:${rawRoundId}`
-        : `${ev.session_id}:tran:${data.tranid || ev._id}`
-
-      if (!roundsMap.has(roundKey)) {
-        roundsMap.set(roundKey, {
-          roundKey,
-          roundId: rawRoundId || String(data.tranid || ev._id),
-          hasExplicitRoundId: Boolean(rawRoundId),
-          sessionId: String(ev.session_id),
-          operatorId: data.partner_code || sess?.partner_code || '—',
-          gameCode:
-            sess?.metadata?.game_code ||
-            data.game_code ||
-            sess?.gid ||
-            data.gid ||
-            '—',
-          gameName: sess?.metadata?.game_name || data.game_name || null,
-          gid: data.gid || sess?.gid || null,
-          playerId: sess?.user_id || data.user_id || '—',
-          playerUsername: sess?.username || data.username || '—',
-          currency: sess?.currency || data.currency || 'INR',
-          gameTypesSet: new Set(),
-          betAmount: 0,
-          payout: 0,
-          refundAmount: 0,
-          successCount: 0,
-          failedCount: 0,
-          latestBalance: null,
-          latestBalanceAt: 0,
-          startedAt: ev.created_at,
-          endedAt: ev.created_at,
-          transactions: [],
-        })
-      }
-
-      const round = roundsMap.get(roundKey)
-      const bet = Number(data.bet || 0)
-      const win = Number(data.win || 0)
-      const ttype = Number(data.ttype || 1)
-      const gameType = String(data.game_type || 'spin').toLowerCase()
-      const isOk = data.status === true
-      const isRefund = ttype === 2 || gameType === 'refund'
-
-      round.gameTypesSet.add(gameType)
-
-      if (new Date(ev.created_at) < new Date(round.startedAt)) {
-        round.startedAt = ev.created_at
-      }
-      if (new Date(ev.created_at) > new Date(round.endedAt)) {
-        round.endedAt = ev.created_at
-      }
-
-      if (isOk) {
-        round.successCount += 1
-        if (isRefund) {
-          round.refundAmount += bet
-        } else {
-          round.betAmount += bet
-          round.payout += win
-        }
-        if (typeof data.balance === 'number') {
-          const ts = new Date(ev.created_at).getTime()
-          if (ts >= round.latestBalanceAt) {
-            round.latestBalanceAt = ts
-            round.latestBalance = data.balance
-          }
-        }
-      } else {
-        round.failedCount += 1
-      }
-
-      round.transactions.push({
-        _id: String(ev._id),
-        tranid: data.tranid || String(ev._id),
-        gameType,
-        ttype,
-        bet,
-        win,
-        balance: typeof data.balance === 'number' ? data.balance : null,
-        status: isOk,
-        error: data.error || null,
-        createdAt: ev.created_at,
-        payload: data,
-      })
-    }
-
-    const rounds = Array.from(roundsMap.values())
-      .map((r) => {
-        const effectiveBet = Math.max(0, r.betAmount - r.refundAmount)
-        let result = 'UNKNOWN'
-        if (r.successCount === 0 && r.failedCount > 0) {
-          result = 'FAILED'
-        } else if (r.refundAmount > 0 && effectiveBet === 0 && r.payout === 0) {
-          result = 'REFUND'
-        } else if (r.payout > effectiveBet) {
-          result = 'WIN'
-        } else if (effectiveBet > 0 && r.payout < effectiveBet) {
-          result = 'LOSS'
-        } else if (effectiveBet > 0 && r.payout === effectiveBet) {
-          result = 'DRAW'
-        }
-
-        const transactions = [...r.transactions].sort(
-          (a, b) => new Date(a.createdAt) - new Date(b.createdAt)
-        )
-
-        return {
-          roundKey: r.roundKey,
-          roundId: r.roundId,
-          sessionId: r.sessionId,
-          operatorId: r.operatorId,
-          gameCode: r.gameCode,
-          gameName: r.gameName,
-          gid: r.gid,
-          playerId: r.playerId,
-          playerUsername: r.playerUsername,
-          currency: r.currency,
-          gameTypes: Array.from(r.gameTypesSet),
-          betAmount: Math.round(effectiveBet * 100) / 100,
-          grossBet: Math.round(r.betAmount * 100) / 100,
-          refundAmount: Math.round(r.refundAmount * 100) / 100,
-          payout: Math.round(r.payout * 100) / 100,
-          netAmount: Math.round((r.payout - effectiveBet) * 100) / 100,
-          latestBalance: r.latestBalance,
-          result,
-          hasError: r.failedCount > 0,
-          transactionCount: transactions.length,
-          startedAt: r.startedAt,
-          endedAt: r.endedAt,
-          createdAt: r.endedAt,
-          transactions,
-        }
-      })
-      .filter((r) => {
-        if (resultFilter && r.result !== resultFilter) return false
-        if (gameTypeFilter && !r.gameTypes.includes(gameTypeFilter)) return false
-        if (q) {
-          const haystacks = [
-            r.roundId,
-            r.sessionId,
-            r.playerUsername,
-            r.playerId,
-            r.gameCode,
-            r.gameName,
-            r.operatorId,
-            ...r.transactions.map((t) => t.tranid),
-          ]
-            .filter(Boolean)
-            .map((v) => String(v).toLowerCase())
-
-          if (!haystacks.some((v) => v.includes(q))) return false
-        }
-        return true
-      })
-      .sort((a, b) => new Date(b.endedAt) - new Date(a.endedAt))
-
-    let wins = 0
-    let losses = 0
-    let draws = 0
-    let refunds = 0
-    let failed = 0
-    let totalBet = 0
-    let totalPayout = 0
-
-    for (const r of rounds) {
-      totalBet += r.betAmount
-      totalPayout += r.payout
-      if (r.result === 'WIN') wins += 1
-      else if (r.result === 'LOSS') losses += 1
-      else if (r.result === 'DRAW') draws += 1
-      else if (r.result === 'REFUND') refunds += 1
-      else if (r.result === 'FAILED') failed += 1
-    }
-
-    const total = rounds.length
-    const totalPages = Math.max(1, Math.ceil(total / limit))
-    const paged = rounds.slice((page - 1) * limit, page * limit)
+    const data = await queryGroupedRounds({
+      operatorId: req.query.operatorId,
+      gameCode: req.query.gameCode,
+      from: req.query.from,
+      to: req.query.to,
+      q,
+      resultFilter,
+      gameTypeFilter,
+      page,
+      limit,
+    })
 
     res.status(200).json({
       success: true,
-      rounds: paged,
-      summary: {
-        totalRounds: total,
-        wins,
-        losses,
-        draws,
-        refunds,
-        failed,
-        totalBet: Math.round(totalBet * 100) / 100,
-        totalPayout: Math.round(totalPayout * 100) / 100,
-        net: Math.round((totalPayout - totalBet) * 100) / 100,
-      },
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages,
-      },
+      ...data,
     })
   } catch (error) {
     res.status(500).json({
