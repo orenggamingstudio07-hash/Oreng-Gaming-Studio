@@ -77,7 +77,7 @@ jobs:
         working-directory: .
         run: |
           aws s3 sync admin/dist/ \
-            s3://testing-frontend-deploy/ \
+            s3://oreng-gaming-studio-admin/ \
             --delete
 
       - name: Invalidate CloudFront cache
@@ -85,5 +85,5 @@ jobs:
         working-directory: .
         run: |
           aws cloudfront create-invalidation \
-            --distribution-id E33871C67OWJN5 \
+            --distribution-id E1D1NVYDQFDUU1 \
             --paths "/*"
