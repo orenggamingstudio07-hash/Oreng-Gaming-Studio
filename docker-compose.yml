@@ -1,0 +1,46 @@
+services:
+  operations:
+    build:
+      context: ./operations
+      dockerfile: Dockerfile
+    container_name: oreng-operations
+    restart: unless-stopped
+    env_file:
+      - ./operations/.env
+    environment:
+      PORT: 3000
+      BACKEND_API_URL: http://backend:5001/api/v1
+    ports:
+      - "${OPERATIONS_PORT:-3000}:3000"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: oreng-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      PORT: 5001
+      OPERATIONS_API_URL: http://operations:3000
+    ports:
+      - "${BACKEND_PORT:-5001}:5001"
+    depends_on:
+      operations:
+        condition: service_healthy
+
+  admin:
+    build:
+      context: ./admin
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:5001/api/v1}
+        VITE_OPERATIONS_API_URL: ${VITE_OPERATIONS_API_URL:-http://localhost:3000}
+    container_name: oreng-admin
+    restart: unless-stopped
+    ports:
+      - "${ADMIN_PORT:-5173}:80"
+    depends_on:
+      backend:
+        condition: service_healthy

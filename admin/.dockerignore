@@ -1,0 +1,13 @@
+node_modules
+dist
+.vite
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.DS_Store
+npm-debug.log*
+*.log
+vercel.json
+README.md

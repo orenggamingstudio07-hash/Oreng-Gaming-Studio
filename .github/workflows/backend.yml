@@ -1,0 +1,103 @@
+name: Backend CI & ECR Push
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-build:
+    name: Verify & Docker Build (Backend)
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check JavaScript files
+        run: find . -name "*.js" -not -path "./node_modules/*" -print0 | xargs -0 -n1 node --check
+
+      - name: Verify encryption, MFA, and model modules
+        env:
+          JWT_SECRET: ci-test-jwt-secret
+          MFA_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: |
+          node -e "
+            import assert from 'node:assert/strict';
+            import { encryptText, decryptText } from './utils/encryption.js';
+            import Admin from './model/admin.js';
+            import Game from './model/games.js';
+            import GamesAdmin from './model/gamesAdmin.js';
+            import mfaRouter from './routes/mfaRoute.js';
+            import gamesAdminRouter from './routes/gamesAdminRoute.js';
+            import reportRouter from './routes/reportRoute.js';
+
+            const sample = encryptText('ci-secret-check');
+            assert.equal(decryptText(sample), 'ci-secret-check');
+            assert.ok(Admin && Game && GamesAdmin);
+            assert.ok(mfaRouter && gamesAdminRouter && reportRouter);
+            console.log('Backend module verification passed');
+          "
+
+      - name: Build Docker image
+        working-directory: .
+        run: |
+          docker build -t orenggamingstudio-backend:ci ./backend
+          docker run --rm orenggamingstudio-backend:ci node --check index.js
+
+      - name: Configure AWS credentials using OIDC
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ECR_ROLE_ARN || vars.AWS_ECR_ROLE_ARN || 'arn:aws:iam::387886938799:role/ecr-deploy-trust' }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Tag and push Backend image to ECR
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.BACKEND_ECR_REPOSITORY || 'oreng-backend' }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker tag orenggamingstudio-backend:ci "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker tag orenggamingstudio-backend:ci "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:latest"

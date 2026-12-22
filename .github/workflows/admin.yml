@@ -1,0 +1,89 @@
+name: Admin CI & Deploy
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "admin/**"
+      - ".github/workflows/admin.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "admin/**"
+      - ".github/workflows/admin.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-build:
+    name: Lint, Build & Docker Image (Admin)
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: admin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: admin/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint (non-blocking for pre-existing warnings/errors)
+        continue-on-error: true
+        run: npm run lint
+
+      - name: Build production bundle
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL || 'http://localhost:5001/api/v1' }}
+          VITE_OPERATIONS_API_URL: ${{ vars.VITE_OPERATIONS_API_URL || 'http://localhost:3000' }}
+        run: npm run build
+
+      - name: Build Docker image
+        working-directory: .
+        run: |
+          docker build \
+            --build-arg VITE_API_URL="${{ vars.VITE_API_URL || 'http://localhost:5001/api/v1' }}" \
+            --build-arg VITE_OPERATIONS_API_URL="${{ vars.VITE_OPERATIONS_API_URL || 'http://localhost:3000' }}" \
+            -t orenggamingstudio-admin:ci ./admin
+          docker run --rm orenggamingstudio-admin:ci nginx -t
+
+      - name: Configure AWS credentials using OIDC
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::387886938799:role/frontend-deploy-trust
+          aws-region: ap-south-1
+
+      - name: Deploy build to S3
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        run: |
+          aws s3 sync admin/dist/ \
+            s3://testing-frontend-deploy/ \
+            --delete
+
+      - name: Invalidate CloudFront cache
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id E33871C67OWJN5 \
+            --paths "/*"

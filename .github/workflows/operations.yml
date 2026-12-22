@@ -1,0 +1,84 @@
+name: Operations CI & ECR Push
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "operations/**"
+      - ".github/workflows/operations.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "operations/**"
+      - ".github/workflows/operations.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Test & Docker Build (Operations)
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: operations
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: operations/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check JavaScript files
+        run: find . -name "*.js" -not -path "./node_modules/*" -print0 | xargs -0 -n1 node --check
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build Docker image
+        working-directory: .
+        run: |
+          docker build -t orenggamingstudio-operations:ci ./operations
+          docker run --rm orenggamingstudio-operations:ci node --check index.js
+
+      - name: Configure AWS credentials using OIDC
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ECR_ROLE_ARN || vars.AWS_ECR_ROLE_ARN || 'arn:aws:iam::387886938799:role/ecr-deploy-trust' }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Tag and push Operations image to ECR
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.OPERATIONS_ECR_REPOSITORY || 'oreng-operations' }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker tag orenggamingstudio-operations:ci "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker tag orenggamingstudio-operations:ci "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
