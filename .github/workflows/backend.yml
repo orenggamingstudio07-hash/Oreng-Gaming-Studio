@@ -1,4 +1,4 @@
-name: Backend CI & ECR Push
+name: Backend CI & Deploy (ECR + ECS)
 
 on:
   push:
@@ -101,3 +101,18 @@ jobs:
           docker tag orenggamingstudio-backend:ci "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
           docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
           docker push "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
+
+      - name: Deploy Backend service to ECS
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        env:
+          ECS_CLUSTER: ${{ vars.ECS_CLUSTER || 'oreng-prod-cluster' }}
+          ECS_SERVICE: ${{ vars.BACKEND_ECS_SERVICE || 'oreng-backend-service' }}
+        run: |
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service "$ECS_SERVICE" \
+            --force-new-deployment
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE"
