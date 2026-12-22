@@ -52,16 +52,16 @@ jobs:
 
       - name: Build production bundle
         env:
-          VITE_API_URL: ${{ vars.VITE_API_URL || 'http://localhost:5001/api/v1' }}
-          VITE_OPERATIONS_API_URL: ${{ vars.VITE_OPERATIONS_API_URL || 'http://localhost:3000' }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://api.oreng.in/api/v1' }}
+          VITE_OPERATIONS_API_URL: ${{ vars.VITE_OPERATIONS_API_URL || 'https://operations.oreng.in' }}
         run: npm run build
 
       - name: Build Docker image
         working-directory: .
         run: |
           docker build \
-            --build-arg VITE_API_URL="${{ vars.VITE_API_URL || 'http://localhost:5001/api/v1' }}" \
-            --build-arg VITE_OPERATIONS_API_URL="${{ vars.VITE_OPERATIONS_API_URL || 'http://localhost:3000' }}" \
+            --build-arg VITE_API_URL="${{ vars.VITE_API_URL || 'https://api.oreng.in/api/v1' }}" \
+            --build-arg VITE_OPERATIONS_API_URL="${{ vars.VITE_OPERATIONS_API_URL || 'https://operations.oreng.in' }}" \
             -t orenggamingstudio-admin:ci ./admin
           docker run --rm orenggamingstudio-admin:ci nginx -t
 
